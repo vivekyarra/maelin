@@ -90,7 +90,17 @@ def _is_loopback(request: Request) -> bool:
         return False
     if request.client is None:
         return True
-    return (request.client.host or "") in {"127.0.0.1", "::1", "localhost", "testclient"}
+    host = (request.client.host or "").strip()
+    if host in {"127.0.0.1", "::1", "localhost", "testclient"}:
+        return True
+    # Allow Docker Compose bridge IPs when accessed via localhost/127.0.0.1 without proxy headers
+    import ipaddress as _ip
+    try:
+        addr = _ip.ip_address(host)
+        req_host = (request.headers.get("host") or "").split(":")[0].lower()
+        return (addr.is_loopback or addr.is_private) and req_host in {"127.0.0.1", "localhost", ""}
+    except ValueError:
+        return False
 
 
 def require_operator(request: Request, tenant: str | None = None):
