@@ -14,7 +14,7 @@ def _nonnegative_number(value):
     return type(value) in (int, float) and isfinite(value) and value >= 0
 
 
-def analyze(paths, business_paths, actions, precedents=(), max_actions=3):
+def analyze(paths, business_paths, actions, precedents=(), max_actions=3, reflection_constraints=None):
     """Return sorted defensible plans; never call an incomplete plan 'safe'.
 
     paths: [{nodes:[str], edges:[str]}] verified from graph query.
@@ -37,6 +37,7 @@ def analyze(paths, business_paths, actions, precedents=(), max_actions=3):
     if not paths:
         return {"plans": [], "recommended": None, "reason": "no_matching_threat_path"}
     bad = {}
+    good = {}
     for m in precedents:
         if m.get("outcome") == "unexpected_outage":
             # A single verified failure matters more than many guesses of success.
@@ -45,6 +46,17 @@ def analyze(paths, business_paths, actions, precedents=(), max_actions=3):
             weight = m.get("memory_weight", 1)
             loss = round(loss * weight) if _nonnegative_number(weight) and weight <= 1 else 60
             bad[m["action_id"]] = min(120, bad.get(m["action_id"], 0) + loss)
+        elif m.get("outcome") == "safe":
+            good[m["action_id"]] = min(2, good.get(m["action_id"], 0) + 1)
+
+    refl_avoid = set()
+    refl_prefer = set()
+    refl_contra = set()
+    if isinstance(reflection_constraints, dict):
+        valid_ids = set(ids)
+        refl_avoid = set(reflection_constraints.get("avoid_actions") or []) & valid_ids
+        refl_prefer = set(reflection_constraints.get("preferred_actions") or []) & valid_ids
+        refl_contra = set(reflection_constraints.get("contradictions") or []) & valid_ids
     plans = []
     for n in range(1, min(max_actions, len(actions)) + 1):
         for group in combinations(actions, n):
@@ -63,6 +75,10 @@ def analyze(paths, business_paths, actions, precedents=(), max_actions=3):
                     affected[b["flow"]] = b["value"]
             active_ids = [a["id"] for a in group]
             known_failure_penalty = sum(bad.get(x, 0) for x in active_ids)
+            reflection_penalty = sum(180 for x in active_ids if x in refl_avoid)
+            safe_bonus = sum(min(2, good.get(x, 0) + (1 if x in refl_prefer else 0)) for x in active_ids if x not in refl_avoid and x not in bad)
+            has_contradiction = any(x in refl_contra for x in active_ids)
+            requires_review = bool(known_failure_penalty or reflection_penalty or has_contradiction)
             base_cost = sum(a["cost"] for a in group)
             disruption_cost = sum(affected.values())
             plans.append({
@@ -71,7 +87,10 @@ def analyze(paths, business_paths, actions, precedents=(), max_actions=3):
                 "blocked_paths": len(paths), "total_paths": len(paths),
                 "affected_flows": sorted(affected), "disruption_cost": disruption_cost,
                 "base_cost": base_cost, "memory_penalty": known_failure_penalty,
-                "score": base_cost + disruption_cost + known_failure_penalty,
+                "reflection_penalty": reflection_penalty,
+                "safe_bonus": safe_bonus,
+                "requires_operator_review": requires_review,
+                "score": max(0, base_cost + disruption_cost + known_failure_penalty + reflection_penalty - safe_bonus),
                 "why": "Every known vulnerable route is cut in the bounded graph snapshot.",
                 "limitations": "Not a proof against missing assets, unknown edges or exploitation outside the modeled scenario."
             })
@@ -82,5 +101,10 @@ def analyze(paths, business_paths, actions, precedents=(), max_actions=3):
         if any(set(q["action_ids"]).issubset(p["action_ids"]) for q in pareto):
             continue
         pareto.append(p)
-    return {"plans": pareto[:15], "recommended": pareto[0] if pareto else None,
+    rec = pareto[0] if pareto else None
+    policy_warning = None
+    if rec and rec.get("requires_operator_review"):
+        policy_warning = "Recommended containment overlaps with prior outage or contradictory memory; operator review required."
+    return {"plans": pareto[:15], "recommended": rec,
+            "policy_warning": policy_warning,
             "reason": "evaluated" if pareto else "no_complete_containment_within_action_limit"}

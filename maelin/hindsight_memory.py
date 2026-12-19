@@ -21,6 +21,8 @@ except ImportError:  # pragma: no cover - optional at import time
 
 
 DEFAULT_HINDSIGHT_URL = "https://api.hindsight.vectorize.io"
+MAX_MIRROR_PER_BANK = 500
+MAX_OPERATIONS_LOG = 200
 
 
 def _iso_now() -> str:
@@ -32,15 +34,51 @@ def _tokenize(text: str) -> set[str]:
     return {t for t in cleaned.split() if len(t) > 1}
 
 
-class HindsightMemoryLayer:
-    """Hybrid Hindsight client with live operation telemetry and local mirror.
+def _extract_recall_score(item: Any) -> float | None:
+    """Extract score from real Hindsight RecallResult.scores.final (never invent a default)."""
+    scores = getattr(item, "scores", None)
+    if scores is not None:
+        final = getattr(scores, "final", None)
+        if final is not None:
+            try:
+                return round(float(final), 4)
+            except (TypeError, ValueError):
+                return None
+    # Only if a dict-like test double explicitly provided numeric 'score'
+    if isinstance(item, dict) and item.get("score") is not None:
+        try:
+            return round(float(item["score"]), 4)
+        except (TypeError, ValueError):
+            return None
+    return None
 
-    When HINDSIGHT_API_KEY (or HINDSIGHT_BASE_URL for self-hosted Hindsight) is
-    configured, every retain/recall/reflect call executes against the real
-    Vectorize Hindsight SDK. When credentials are absent (e.g. local demo or
-    hermetic CI), an in-process Hindsight-compatible mirror preserves exact
-    retain/recall/reflect semantics and citation shapes without failing.
-    """
+
+def _extract_reflect_facts(based_on: Any) -> tuple[list[str], dict[str, int]]:
+    """Extract facts from ReflectBasedOn (memories, mental_models, directives)."""
+    if based_on is None:
+        return [], {"memories": 0, "mental_models": 0, "directives": 0}
+    memories = getattr(based_on, "memories", None) or []
+    mental_models = getattr(based_on, "mental_models", None) or []
+    directives = getattr(based_on, "directives", None) or []
+    facts: list[str] = []
+    for m in memories[:8]:
+        txt = getattr(m, "text", None) or getattr(m, "fact", None) or str(m)
+        if txt:
+            facts.append(txt)
+    for mm in mental_models[:4]:
+        name = getattr(mm, "name", None) or getattr(mm, "id", None) or str(mm)
+        if name:
+            facts.append(f"[mental_model] {name}")
+    counts = {
+        "memories": len(memories),
+        "mental_models": len(mental_models),
+        "directives": len(directives),
+    }
+    return facts, counts
+
+
+class HindsightMemoryLayer:
+    """Hybrid Hindsight client with typed SDK parsing, operation telemetry, and local mirror."""
 
     def __init__(
         self,
@@ -48,26 +86,38 @@ class HindsightMemoryLayer:
         api_key: str | None = None,
         bank_prefix: str | None = None,
         client: Any | None = None,
+        *,
+        local_only: bool = False,
+        timeout: float = 15.0,
     ) -> None:
+        self.local_only = local_only
+        self.timeout = timeout
         self.base_url = (
-            base_url
-            or os.getenv("HINDSIGHT_BASE_URL")
-            or DEFAULT_HINDSIGHT_URL
+            "" if local_only else (base_url if base_url is not None else os.getenv("HINDSIGHT_BASE_URL", DEFAULT_HINDSIGHT_URL))
         ).strip()
-        self.api_key = (api_key if api_key is not None else os.getenv("HINDSIGHT_API_KEY", "")).strip()
+        self.api_key = (
+            "" if local_only else (api_key if api_key is not None else os.getenv("HINDSIGHT_API_KEY", ""))
+        ).strip()
         self.bank_prefix = (bank_prefix or os.getenv("HINDSIGHT_BANK_PREFIX") or "maelin").strip()
         self._client = client
-        if self._client is None and Hindsight is not None and (self.api_key or os.getenv("HINDSIGHT_BASE_URL")):
-            kwargs: dict[str, Any] = {"base_url": self.base_url}
+        if not local_only and self._client is None and Hindsight is not None and (self.api_key or (base_url is not None and base_url.strip()) or os.getenv("HINDSIGHT_BASE_URL", "").strip()):
+            kwargs: dict[str, Any] = {"base_url": self.base_url or DEFAULT_HINDSIGHT_URL, "timeout": timeout}
             if self.api_key:
                 kwargs["api_key"] = self.api_key
             try:
                 self._client = Hindsight(**kwargs)
+            except TypeError:
+                kwargs.pop("timeout", None)
+                try:
+                    self._client = Hindsight(**kwargs)
+                except Exception:
+                    self._client = None
             except Exception:
                 self._client = None
-        # Local mirror indexed by bank_id for hermetic tests and offline/local demos
         self._mirror: dict[str, list[dict[str, Any]]] = {}
+        self._outbox: list[dict[str, Any]] = []
         self._operations: list[dict[str, Any]] = []
+        self._op_seq = 0
 
     @property
     def cloud_enabled(self) -> bool:
@@ -86,21 +136,24 @@ class HindsightMemoryLayer:
         bank_id: str,
         summary: str,
         latency_ms: float,
+        status: str,
         details: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        self._op_seq += 1
         entry = {
-            "id": f"hs-op-{len(self._operations) + 1}",
+            "id": f"hs-op-{self._op_seq}",
             "op": op,
             "bank_id": bank_id,
             "mode": self.mode(),
+            "status": status,
             "summary": summary,
             "latency_ms": round(latency_ms, 2),
             "timestamp": _iso_now(),
             "details": details or {},
         }
         self._operations.append(entry)
-        if len(self._operations) > 200:
-            self._operations = self._operations[-200:]
+        if len(self._operations) > MAX_OPERATIONS_LOG:
+            self._operations = self._operations[-MAX_OPERATIONS_LOG:]
         return entry
 
     def recent_operations(self, tenant: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
@@ -110,14 +163,22 @@ class HindsightMemoryLayer:
             ops = [o for o in ops if o["bank_id"] == bid]
         return list(reversed(ops[-limit:]))
 
+    def pending_outbox(self, tenant: str | None = None) -> list[dict[str, Any]]:
+        if tenant is None:
+            return list(self._outbox)
+        bid = self.bank_id(tenant)
+        return [o for o in self._outbox if o["bank_id"] == bid]
+
     def clear_mirror(self, tenant: str | None = None) -> None:
         if tenant is None:
             self._mirror.clear()
             self._operations.clear()
+            self._outbox.clear()
         else:
             bid = self.bank_id(tenant)
             self._mirror.pop(bid, None)
             self._operations = [o for o in self._operations if o["bank_id"] != bid]
+            self._outbox = [o for o in self._outbox if o["bank_id"] != bid]
 
     def retain(
         self,
@@ -132,27 +193,32 @@ class HindsightMemoryLayer:
         """Store an incident outcome, failed mitigation, or operator feedback in Hindsight."""
         t0 = time.perf_counter()
         bid = self.bank_id(tenant)
-        doc_id = document_id or f"hs-{hashlib.sha1(f'{bid}:{content}:{_iso_now()}'.encode()).hexdigest()[:12]}"
+        doc_id = document_id or f"hs-{hashlib.sha1(f'{bid}:{content}'.encode()).hexdigest()[:12]}"
         meta = {str(k): str(v) for k, v in (metadata or {}).items()}
         tag_list = [str(t) for t in (tags or []) if t]
 
-        # Always keep mirror updated so offline/ablation/comparison works seamlessly
-        record = {
-            "id": doc_id,
-            "bank_id": bid,
-            "content": content,
-            "context": context,
-            "metadata": meta,
-            "tags": tag_list,
-            "timestamp": _iso_now(),
-            "type": "experience" if context in {"incident_outcome", "failed_mitigation", "operator_feedback"} else "world",
-        }
-        self._mirror.setdefault(bid, []).append(record)
+        # Deduplicate mirror writes by document_id
+        bank_records = self._mirror.setdefault(bid, [])
+        if not any(r["id"] == doc_id for r in bank_records):
+            bank_records.append({
+                "id": doc_id,
+                "bank_id": bid,
+                "content": content,
+                "context": context,
+                "metadata": meta,
+                "tags": tag_list,
+                "timestamp": _iso_now(),
+                "type": "experience" if context in {"incident_outcome", "failed_mitigation", "operator_feedback"} else "world",
+            })
+            if len(bank_records) > MAX_MIRROR_PER_BANK:
+                self._mirror[bid] = bank_records[-MAX_MIRROR_PER_BANK:]
 
+        ok = True
         remote_status = "local_mirror"
+        error_msg: str | None = None
         if self._client is not None:
             try:
-                self._client.retain(
+                resp = self._client.retain(
                     bank_id=bid,
                     content=content,
                     context=context,
@@ -160,23 +226,35 @@ class HindsightMemoryLayer:
                     metadata=meta or None,
                     tags=tag_list or None,
                 )
-                remote_status = "retained"
+                success_val = getattr(resp, "success", None)
+                if success_val is True:
+                    remote_status = "retained"
+                else:
+                    ok = False
+                    remote_status = "failed"
+                    error_msg = "Hindsight retain() returned success=False"
+                    self._outbox.append({"bank_id": bid, "document_id": doc_id, "content": content, "error": error_msg})
             except Exception as exc:
-                remote_status = f"mirror_fallback:{type(exc).__name__}"
+                ok = False
+                remote_status = f"error:{type(exc).__name__}"
+                error_msg = str(exc)
+                self._outbox.append({"bank_id": bid, "document_id": doc_id, "content": content, "error": error_msg})
 
         latency_ms = (time.perf_counter() - t0) * 1000.0
         op_entry = self._log_op(
             "retain",
             bid,
-            f"Retained {context}: {content[:90]}",
+            f"Retain {context} ({remote_status}): {content[:80]}",
             latency_ms,
-            {"document_id": doc_id, "tags": tag_list, "metadata": meta, "status": remote_status},
+            status=remote_status,
+            details={"document_id": doc_id, "tags": tag_list, "metadata": meta, "ok": ok, "error": error_msg},
         )
         return {
-            "ok": True,
+            "ok": ok,
             "bank_id": bid,
             "document_id": doc_id,
             "status": remote_status,
+            "error": error_msg,
             "operation": op_entry,
         }
 
@@ -195,6 +273,7 @@ class HindsightMemoryLayer:
         bid = self.bank_id(tenant)
         citations: list[dict[str, Any]] = []
         source_mode = "local_mirror"
+        error_msg: str | None = None
 
         if self._client is not None:
             try:
@@ -210,16 +289,16 @@ class HindsightMemoryLayer:
                 raw_results = getattr(resp, "results", None) or []
                 for idx, item in enumerate(raw_results[:limit], 1):
                     text = getattr(item, "text", None) or str(item)
-                    m_type = getattr(item, "type", "experience")
-                    score = float(getattr(item, "score", 0.85) or 0.85)
-                    item_tags = list(getattr(item, "tags", []) or [])
-                    item_meta = dict(getattr(item, "metadata", {}) or {})
+                    m_type = getattr(item, "type", None) or "experience"
+                    score = _extract_recall_score(item)
+                    item_tags = list(getattr(item, "tags", None) or [])
+                    item_meta = dict(getattr(item, "metadata", None) or {})
                     citations.append({
                         "citation_id": f"HS-{idx}",
                         "id": getattr(item, "id", f"hs-{idx}"),
                         "text": text,
                         "type": m_type,
-                        "score": round(score, 3),
+                        "score": score,
                         "tags": item_tags,
                         "metadata": item_meta,
                         "action_id": item_meta.get("action_id"),
@@ -227,11 +306,15 @@ class HindsightMemoryLayer:
                         "cost_observed": _safe_float(item_meta.get("cost_observed")),
                         "source": "hindsight_cloud",
                     })
+                # Never fabricate local hits when cloud legitimately returned empty results
                 source_mode = "hindsight_cloud"
-            except Exception:
+            except Exception as exc:
+                error_msg = f"{type(exc).__name__}: {exc}"
                 source_mode = "local_mirror_fallback"
+        else:
+            source_mode = "local_mirror"
 
-        if not citations:
+        if source_mode in {"local_mirror", "local_mirror_fallback"}:
             q_tokens = _tokenize(query)
             scored: list[tuple[float, dict[str, Any]]] = []
             for item in self._mirror.get(bid, []):
@@ -240,7 +323,6 @@ class HindsightMemoryLayer:
                 item_tokens = _tokenize(item["content"] + " " + " ".join(item.get("tags", [])))
                 overlap = len(q_tokens & item_tokens)
                 union = len(q_tokens | item_tokens) or 1
-                # Boost exact metadata matches (e.g. semantic_key, fingerprint, action_id)
                 meta_text = " ".join(item.get("metadata", {}).values()).lower()
                 meta_bonus = 0.35 if any(tok in meta_text for tok in q_tokens) else 0.0
                 score = min(0.99, (overlap / union) * 1.4 + meta_bonus)
@@ -254,7 +336,7 @@ class HindsightMemoryLayer:
                     "id": item["id"],
                     "text": item["content"],
                     "type": item.get("type", "experience"),
-                    "score": round(score, 3),
+                    "score": round(score, 4),
                     "tags": item.get("tags", []),
                     "metadata": meta,
                     "action_id": meta.get("action_id"),
@@ -267,9 +349,10 @@ class HindsightMemoryLayer:
         op_entry = self._log_op(
             "recall",
             bid,
-            f"Recalled {len(citations)} Hindsight memories for: {query[:75]}",
+            f"Recalled {len(citations)} memories ({source_mode}): {query[:70]}",
             latency_ms,
-            {"count": len(citations), "source": source_mode},
+            status="error" if error_msg else source_mode,
+            details={"count": len(citations), "source": source_mode, "error": error_msg},
         )
         return {
             "bank_id": bid,
@@ -277,6 +360,7 @@ class HindsightMemoryLayer:
             "citations": citations,
             "count": len(citations),
             "source": source_mode,
+            "error": error_msg,
             "operation": op_entry,
         }
 
@@ -288,36 +372,47 @@ class HindsightMemoryLayer:
         context: str | None = None,
         recalled_citations: list[dict[str, Any]] | None = None,
         budget: str = "mid",
+        response_schema: dict[str, Any] | None = None,
+        abstain: bool = False,
     ) -> dict[str, Any]:
         """Synthesize remediation strategies and detect contradictions across memories."""
         t0 = time.perf_counter()
         bid = self.bank_id(tenant)
         analysis_text = ""
         facts_used: list[str] = []
+        based_on_counts = {"memories": 0, "mental_models": 0, "directives": 0}
+        abstained = False
+        structured_output: dict[str, Any] | None = None
+        structured_output_error: str | None = None
         source_mode = "local_mirror"
+        error_msg: str | None = None
 
         if self._client is not None:
             try:
-                resp = self._client.reflect(
-                    bank_id=bid,
-                    query=query,
-                    budget=budget,
-                    context=context,
-                    include_facts=True,
-                )
-                analysis_text = (
-                    getattr(resp, "text", None)
-                    or getattr(resp, "analysis", None)
-                    or str(resp)
-                )
-                raw_facts = getattr(resp, "based_on", None) or getattr(resp, "facts", None) or []
-                facts_used = [getattr(f, "text", str(f)) for f in raw_facts[:6]]
+                kwargs: dict[str, Any] = {
+                    "bank_id": bid,
+                    "query": query,
+                    "budget": budget,
+                    "context": context,
+                    "include_facts": True,
+                }
+                if response_schema is not None:
+                    kwargs["response_schema"] = response_schema
+                if abstain:
+                    kwargs["abstain"] = True
+                resp = self._client.reflect(**kwargs)
+                abstained = bool(getattr(resp, "abstained", False))
+                structured_output = getattr(resp, "structured_output", None)
+                structured_output_error = getattr(resp, "structured_output_error", None)
+                analysis_text = getattr(resp, "text", None) or ""
+                facts_used, based_on_counts = _extract_reflect_facts(getattr(resp, "based_on", None))
                 source_mode = "hindsight_cloud"
-            except Exception:
+            except Exception as exc:
+                error_msg = f"{type(exc).__name__}: {exc}"
                 source_mode = "local_mirror_fallback"
 
         cits = recalled_citations or []
-        if not cits and bid in self._mirror:
+        if source_mode in {"local_mirror", "local_mirror_fallback"} and not cits and bid in self._mirror:
             cits = self.recall(tenant, query, limit=6)["citations"]
 
         failed_actions: dict[str, list[dict[str, Any]]] = {}
@@ -335,7 +430,7 @@ class HindsightMemoryLayer:
         avoid_actions = sorted(failed_actions.keys())
         preferred_actions = [a for a in safe_actions if a not in failed_actions]
 
-        if not analysis_text:
+        if source_mode in {"local_mirror", "local_mirror_fallback"} and not analysis_text:
             parts: list[str] = []
             if avoid_actions:
                 parts.append(
@@ -343,7 +438,7 @@ class HindsightMemoryLayer:
                 )
             if contradictions:
                 parts.append(
-                    f"Contradictory outcomes detected for {', '.join(contradictions)} — prioritize surgical isolation over broad disruption."
+                    f"Contradictory outcomes detected for {', '.join(contradictions)} — prioritize surgical isolation or operator review."
                 )
             if preferred_actions:
                 parts.append(
@@ -353,18 +448,26 @@ class HindsightMemoryLayer:
                 parts.append("No prior Hindsight incident memories matched; relying on FalkorDB structural min-cut.")
             analysis_text = " ".join(parts)
             facts_used = [f"[{c['citation_id']}] {c['text'][:140]}" for c in cits[:5]]
+        elif abstained and not analysis_text:
+            analysis_text = "Hindsight abstained: insufficient memory evidence to answer."
 
         latency_ms = (time.perf_counter() - t0) * 1000.0
+        op_status = "abstained" if abstained else ("error" if error_msg or structured_output_error else source_mode)
         op_entry = self._log_op(
             "reflect",
             bid,
-            f"Reflected on {len(cits)} memories -> avoid={avoid_actions or 'none'}",
+            f"Reflect ({op_status}) on {len(cits)} citations -> avoid={avoid_actions or 'none'}",
             latency_ms,
-            {
+            status=op_status,
+            details={
                 "avoid_actions": avoid_actions,
                 "preferred_actions": preferred_actions,
                 "contradictions": contradictions,
+                "based_on": based_on_counts,
+                "abstained": abstained,
+                "structured_output_error": structured_output_error,
                 "source": source_mode,
+                "error": error_msg,
             },
         )
         return {
@@ -375,7 +478,12 @@ class HindsightMemoryLayer:
             "preferred_actions": preferred_actions,
             "contradictions": contradictions,
             "facts_used": facts_used,
+            "based_on": based_on_counts,
+            "abstained": abstained,
+            "structured_output": structured_output,
+            "structured_output_error": structured_output_error,
             "source": source_mode,
+            "error": error_msg,
             "operation": op_entry,
         }
 

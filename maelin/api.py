@@ -85,13 +85,21 @@ class DemoReset(BaseModel):
 DEMO_TENANTS = {"alpha", "beta"}
 
 
+def _is_loopback(request: Request) -> bool:
+    if request.headers.get("x-forwarded-for"):
+        return False
+    if request.client is None:
+        return True
+    return (request.client.host or "") in {"127.0.0.1", "::1", "localhost", "testclient"}
+
+
 def require_operator(request: Request, tenant: str | None = None):
     """Fail closed for graph reads and writes unless explicitly authorized.
 
     * MAELIN_OPERATOR_TOKEN set: the header must match it (constant time).
     * MAELIN_PUBLIC_DEMO=1: tokenless access, but only to the synthetic demo
-      tenants, so a hosted public demo can never touch other tenants.
-    * MAELIN_LOCAL_DEMO=1: loopback-only Docker Compose, never the Internet.
+      tenants (alpha, beta), so a hosted public demo can never touch private tenants.
+    * MAELIN_LOCAL_DEMO=1: loopback-only Docker Compose, never internet-facing.
     """
     configured = os.getenv("MAELIN_OPERATOR_TOKEN", "")
     supplied = request.headers.get("x-maelin-operator-token", "")
@@ -101,7 +109,7 @@ def require_operator(request: Request, tenant: str | None = None):
         return
     if configured:
         raise HTTPException(403, "Operator authorization required")
-    if os.getenv("MAELIN_LOCAL_DEMO") == "1":
+    if os.getenv("MAELIN_LOCAL_DEMO") == "1" and _is_loopback(request):
         return
     raise HTTPException(403, "Graph access disabled: configure MAELIN_OPERATOR_TOKEN")
 
@@ -214,13 +222,17 @@ def outcome(req: Outcome, request: Request):
             postmortem = write_postmortem(store(), req.tenant, action, req.outcome, req.note,
                                           ep, req.cost_observed)
         from .hindsight_memory import get_hindsight
+        import re as _re
+        clean_note = _re.sub(r"(?i)(bearer\s+|sk-|hs_|band_[ua]_)[A-Za-z0-9._-]+", "[REDACTED]", req.note)
+        history = store().history(req.tenant, req.session_id)
+        replay_verified = any(h.get("agent") == "sandbox" and h.get("status") == "replayed" for h in history)
         hs_res = get_hindsight().retain(
             req.tenant,
             (
                 f"Incident {scene.get('fingerprint')} ({scene.get('source')}->{scene.get('vulnerable')}->"
                 f"{scene.get('target')}): action {req.action_id} resulted in {req.outcome} "
-                f"(cost_observed=${req.cost_observed}k/h, mttr={req.mttr_seconds or 'n/a'}s). "
-                f"Operator feedback: {req.note}"
+                f"(cost_observed=${req.cost_observed}k/h, mttr={req.mttr_seconds or 'n/a'}s, "
+                f"replay_verified={replay_verified}). Operator feedback: {clean_note}"
             ),
             context="failed_mitigation" if req.outcome == "unexpected_outage" else "incident_outcome",
             document_id=f"outcome-{ep}",
@@ -232,11 +244,12 @@ def outcome(req: Outcome, request: Request):
                 "cost_observed": str(req.cost_observed),
                 "fingerprint": str(scene.get("fingerprint", "")),
                 "semantic_key": str(scene.get("semantic_key", "")),
+                "replay_verified": str(replay_verified).lower(),
             },
             tags=[req.tenant, req.outcome, req.action_id, str(scene.get("fingerprint", ""))],
         )
-        return {"episode_id":ep,"evidence_status":"operator_report","postmortem_id":postmortem,
-                "hindsight": hs_res,
+        return {"episode_id":ep,"evidence_status":"operator_report","replay_verified":replay_verified,
+                "postmortem_id":postmortem,"hindsight": hs_res,
                 "note":"Future sessions consult both FalkorDB and Vectorize Hindsight experiential memory."}
     except HTTPException:
         raise
@@ -288,7 +301,11 @@ def reset_demo_state(req: DemoReset, request: Request):
         raise HTTPException(403, "Demo reset disabled; trusted demo mode only")
     try:
         from .seed import seed_tenant, dataset
+        from .hindsight_memory import get_hindsight
+        from .band_collab import get_band_bus
         seed_tenant(tenant=req.tenant, reset=True, store=store())
+        get_hindsight().clear_mirror(req.tenant)
+        get_band_bus().clear_tenant(req.tenant)
         data = dataset()
         return {
             "status": "reset_successful",
@@ -451,7 +468,25 @@ def band_timeline(session_id: str, request: Request, tenant: str = TENANT_Q):
     """Band AI Desktop agent collaboration timeline (@recon -> @memory -> @remediation)."""
     require_operator(request, tenant)
     from .band_collab import get_band_bus
-    return get_band_bus().timeline(session_id)
+    return get_band_bus().timeline(tenant, session_id)
+
+
+@api.get("/api/capabilities")
+def capabilities(request: Request, tenant: str = TENANT_Q):
+    """Non-secret provider capability and readiness status."""
+    require_operator(request, tenant)
+    from .hindsight_memory import get_hindsight
+    from .band_collab import get_band_bus
+    from .llm import model_enabled, configured_model
+    hs = get_hindsight()
+    band = get_band_bus()
+    return {
+        "tenant": tenant,
+        "hindsight": {"mode": hs.mode(), "cloud_enabled": hs.cloud_enabled, "bank_id": hs.bank_id(tenant)},
+        "band": band.status(),
+        "llm": {"enabled": model_enabled(), "model": configured_model() if model_enabled() else None},
+        "mutations_enabled": os.getenv("MAELIN_ENABLE_DEMO_MUTATIONS", "1") == "1",
+    }
 
 
 @api.post("/api/eval/hindsight")

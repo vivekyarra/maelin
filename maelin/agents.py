@@ -86,6 +86,7 @@ class ReconAgent:
                 {"attack_paths":paths[:6],"business_dependencies":business[:8]})})
         crit_list = critical.get("chokepoints", [])
         (band or get_band_bus()).post_handoff(
+            tenant,
             sid,
             "recon",
             "@memory",
@@ -121,6 +122,7 @@ class MemoryAgent:
             lambda:store.recall_proven_playbook(tenant, scene["fingerprint"], service_tier),
             "playbooks") if hasattr(store, "recall_proven_playbook") else []
 
+        falkor_only_count = len(prior)
         hs = hindsight or get_hindsight()
         hs_citations = []
         hs_reflection = None
@@ -151,6 +153,8 @@ class MemoryAgent:
                 if any(p.get("action_id") == aid and p.get("outcome") == outcome and p.get("match_kind") == "exact" for p in prior):
                     continue
                 seen_keys.add(key)
+                raw_score = cit.get("score")
+                mem_w = min(1.0, max(0.5, float(raw_score))) if raw_score is not None else 0.7
                 prior.append({
                     "action_id": aid,
                     "outcome": outcome,
@@ -158,12 +162,13 @@ class MemoryAgent:
                     "note": cit.get("text", ""),
                     "episode_id": ep_id,
                     "match_kind": "hindsight",
-                    "memory_weight": min(1.0, max(0.5, float(cit.get("score") or 0.8))),
+                    "memory_weight": mem_w,
                     "citation_id": cit.get("citation_id"),
                 })
 
         store.handoff(tenant, sid, self.name, "recalled", {
             "fingerprint":scene["fingerprint"],"precedents":len(prior),
+            "falkordb_precedents_count": falkor_only_count,
             "proven_playbooks":playbooks,
             "reported_failures":sum(x["outcome"]=="unexpected_outage" for x in prior),
             "recalled_experiences":prior,
@@ -173,6 +178,7 @@ class MemoryAgent:
             "agent_reasoning":synthesize_memory_insight(prior,scene["fingerprint"]),
             "llm_analysis":reason_with_tools("memory",store,tenant,sid,scene,{"precedents":prior[:10]})})
         (band or get_band_bus()).post_handoff(
+            tenant,
             sid,
             "memory",
             "@remediation",
@@ -206,7 +212,9 @@ class RemediationAgent:
         critical = recon["payload"].get("critical_chokepoints") or []
         interventions = graph_tool(store, tenant, sid, "list_candidate_interventions", {},
             lambda:store.interventions(tenant), "interventions")
-        result = analyze(paths, business, interventions, precedent)
+        hs_reflection = memory["payload"].get("hindsight_reflection")
+        falkor_only = [p for p in precedent if p.get("match_kind") != "hindsight"]
+        result = analyze(paths, business, interventions, precedent, reflection_constraints=hs_reflection)
         # Track 01: explain the cut in blast-radius terms, not just cost terms.
         # The sentence is derived from the same Cypher cut simulation Recon ran.
         if critical:
@@ -253,6 +261,16 @@ class RemediationAgent:
             {"goal":goal,"candidate_plans":[{"actions":p["action_ids"],"score":p["score"],
                 "impact":p["disruption_cost"]} for p in result["plans"][:8]]})
         result["agent_choice"] = adjudicate(result["plans"],goal)
+        falkor_only_policy = analyze(paths, business, interventions, falkor_only, reflection_constraints=None)
+        falkor_rec = falkor_only_policy["recommended"]
+        result["hindsight_ablation"] = {
+            "falkordb_only_actions": falkor_rec["action_ids"] if falkor_rec else None,
+            "falkordb_only_score": falkor_rec["score"] if falkor_rec else None,
+            "hybrid_actions": warm["action_ids"] if warm else None,
+            "hybrid_score": warm["score"] if warm else None,
+            "hindsight_changed_decision": bool(falkor_rec and warm and falkor_rec["action_ids"] != warm["action_ids"]),
+            "hindsight_citations_used": len(memory["payload"].get("hindsight_citations", [])),
+        }
         result["use_hindsight"] = memory["payload"].get("use_hindsight", True)
         result["hindsight_citations"] = memory["payload"].get("hindsight_citations", [])
         result["hindsight_reflection"] = memory["payload"].get("hindsight_reflection")
@@ -278,6 +296,7 @@ class RemediationAgent:
             "min_cut":result.get("min_cut")})
         rec = result.get("recommended")
         (band or get_band_bus()).post_handoff(
+            tenant,
             sid,
             "remediation",
             "@operator",
@@ -332,7 +351,7 @@ def investigate(store, tenant, scene, goal="minimize customer disruption", *, us
                     "reflection": result.get("hindsight_reflection"),
                     "operations": hs.recent_operations(tenant, limit=15),
                 },
-                "band_timeline": band_bus.timeline(sid),
+                "band_timeline": band_bus.timeline(tenant, sid),
                 "hallucination_check":check,
                 "telemetry_trace":list(trace),
                 "safety":"Simulation and recommendations only. Never modifies infrastructure.",
