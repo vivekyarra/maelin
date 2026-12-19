@@ -1,33 +1,68 @@
-# Why Incident Response Agents Need Hybrid Memory: Combining FalkorDB, Vectorize Hindsight, and Band AI
+# How I Stopped My Incident Agent From Repeating $120k/h Outages Using Hindsight
 
-*Built for **Hack with Hyd 4.0 — AI Agents That Learn Using Hindsight***
+When a security alert fires on an authentication service, the fastest reflex is to quarantine it—and in a connected system, that reflex took down checkout, billing, and mobile login in a \$120k/hour self-inflicted outage. Worse, the next time a similar alert fired on a different CVE, our stateless agent recommended the exact same mistake.
 
-## The Problem: Stateless Incident Agents Repeat Outages
+Building an incident-response agent that actually learns meant separating two things most agent architectures mash together: **structural topology** (what is connected right now) and **experiential memory** (what blew up in production last month). I built MAELIN around [Hindsight](https://github.com/vectorize-io/hindsight) so that every mitigation outcome, failed runbook, and contradictory staging-versus-production lesson persists across sessions and directly constrains future decisions.
 
-When a production security alert fires, most teams (and most AI agents) reach for the fastest blunt instrument: quarantine the compromised service. In a tightly coupled microservices architecture, quarantining `auth-service` doesn't just stop an attacker—it takes down checkout, billing, and mobile login, turning a contained security event into a \$120k/hour self-inflicted outage.
+## How the Hybrid Architecture Hangs Together
 
-Worse, stateless agents forget. Next week, when a similar lateral-movement alert fires on a slightly different CVE, the agent recommends the exact same outage-causing action again.
+MAELIN runs three bounded specialists—`@recon`, `@memory`, and `@remediation`—inside a Band AI collaboration room, backed by two complementary stores:
 
-## The Solution: Hybrid Memory in MAELIN
+1. **Vectorize Hindsight (Experiential Memory Core)**: Stores incident outcomes, failed mitigations, and operator feedback via `retain()`, retrieves relevant historical experiences with citations via `recall()`, and synthesizes higher-order constraints and contradictions via `reflect()`.
+2. **FalkorDB (Structural Graph & Counterfactual Replay)**: Enumerates bounded multi-hop attack paths (`CAN_PIVOT*1..7`), computes Menger min-cuts with `algo.maxFlow`, and replays candidate cuts on a disposable `GRAPH.COPY` clone before anything touches production.
 
-**MAELIN** solves this by pairing two complementary memory systems and a live multi-agent collaboration bus:
+Without [Vectorize agent memory](https://vectorize.io/what-is-agent-memory), graph traversal alone is blind to operational reality. A cut can look minimal and cheap on paper while still triggering an undocumented health-check cascade in production.
 
-1. **FalkorDB (Structural Graph Intelligence)**: Models the live infrastructure topology, service dependencies, and attack paths. Runs bounded Cypher traversals, `algo.maxFlow` min-cut proofs, `algo.pageRank` centrality, and disposable `GRAPH.COPY` counterfactual clone simulations before any action is recommended.
-2. **Vectorize Hindsight (Experiential Memory)**: Remembers what actually happened in production across incidents using Hindsight's three core primitives:
-   - **`retain()`**: Stores incident outcomes, failed mitigations, and operator feedback in tenant-isolated memory banks.
-   - **`recall()`**: Retrieves relevant historical experiences and citations before recommending a cut—even across unseen CVE fingerprints.
-   - **`reflect()`**: Synthesizes higher-order remediation strategies and resolves contradictory memories (e.g., an action that was safe in staging but caused an outage in production).
-3. **Band AI Desktop (Agent Collaboration)**: Connects `@recon`, `@memory`, and `@remediation` in a shared Band room (`maelin-{tenant}-{session_id}`), coordinating handoffs via `@mentions` and keeping human operators in the loop.
+## The Core Story: Making `reflect()` a Hard Decision Control
 
-## Measurable Impact: Hindsight OFF vs ON
+Early on, I made a classic mistake: I wired `recall()` and `reflect()` to generate nice summaries in the UI, while the deterministic optimizer still ranked plans purely by static cost and raw failure counts. In practice, that meant a contradictory memory—where an action passed in an isolated staging drill but caused an outage in live production—was displayed to the operator as a warning, yet the optimizer still picked it if its static score looked good.
 
-Using MAELIN's built-in evaluation suite (`POST /api/eval/hindsight`), we benchmarked the exact same graph topology and candidate interventions with **Hindsight OFF** (cold baseline) vs **Hindsight ON** across three scenarios:
-- **Previously Failed Remediation**: Hindsight recalls the past `unexpected_outage` and steers the agent away from the trap.
-- **Contradictory Memories**: Hindsight `reflect()` resolves conflicting staging-safe vs production-outage reports.
-- **Unseen Incident Transfer**: Hindsight transfers lessons from prior incidents to a brand-new CVE fingerprint.
+To fix this, I turned the output of `Hindsight.reflect()` into a validated constraint object (`avoid_actions`, `preferred_actions`, `contradictions`) passed straight into the Pareto optimizer in `maelin/logic.py`:
 
-With Hindsight ON, recommendation accuracy jumps from baseline to 100%, unsafe action rate drops to 0%, and modeled recovery time drops significantly by avoiding rollback-inducing outages.
+```python
+def analyze(paths, business_paths, actions, precedents=(), max_actions=3, reflection_constraints=None):
+    # ...
+    refl_avoid = set()
+    refl_prefer = set()
+    refl_contra = set()
+    if isinstance(reflection_constraints, dict):
+        valid_ids = set(ids)
+        refl_avoid = set(reflection_constraints.get("avoid_actions") or []) & valid_ids
+        refl_prefer = set(reflection_constraints.get("preferred_actions") or []) & valid_ids
+        refl_contra = set(reflection_constraints.get("contradictions") or []) & valid_ids
+```
 
-## Try It Yourself
+Every candidate plan that hits a reflected `avoid_actions` item receives a heavy `reflection_penalty`, while verified safe precedents earn a calibrated `safe_bonus`. Just as important: if the **only** valid containment plan overlaps with a prior outage or contradiction, MAELIN doesn't silently hide it or crash—it sets `requires_operator_review = True` and surfaces a `policy_warning`. Free-form LLM text never overrides graph safety; only validated action IDs from the graph catalog can steer the plan.
 
-Explore the repository, toggle **Hindsight ON/OFF** in the interactive cockpit, and run the live Hindsight evaluation benchmark in the Memory tab.
+## Typed SDK Contracts Beat Wishful Parsing
+
+Integrating the [Hindsight documentation](https://hindsight.vectorize.io/) and Python SDK (`hindsight-client`) taught me another lesson quickly: never assume a memory SDK returns flat dictionaries. In `maelin/hindsight_memory.py`, I had to align our wrapper strictly with the real Pydantic models:
+
+```python
+def _extract_recall_score(item: Any) -> float | None:
+    """Extract score from real Hindsight RecallResult.scores.final (never invent a default)."""
+    scores = getattr(item, "scores", None)
+    if scores is not None:
+        final = getattr(scores, "final", None)
+        if final is not None:
+            return round(float(final), 4)
+    return None
+```
+
+Three contract rules saved us from silent bugs:
+- Check `RetainResponse.success is True` explicitly; if `False`, queue the record in an outbox instead of reporting `retained`.
+- Read `RecallResult.scores.final` and leave missing scores as `None` (`unscored`) rather than inventing confidence.
+- Parse `ReflectBasedOn` via `.memories`, `.mental_models`, and `.directives`, and surface `ReflectResponse.abstained` and `structured_output_error` directly to the operator.
+
+## Concrete Before / After Behavior
+
+In a cold baseline run (Hindsight OFF), `@recon` maps two attack paths from `internet` through `auth-service` to `customer-db`, and `@remediation` picks the cheapest single-edge cut (`revoke-admin-role`). When an operator later reports that `revoke-admin-role` caused an unexpected outage in production (`POST /api/outcome`), MAELIN calls `retain()` with the redacted postmortem and `replay_verified` flag.
+
+In the next session—even on a brand-new CVE fingerprint sharing the `ingress|service|database` semantic pattern—`@memory` calls `recall()` and `reflect()`, surfaces the `[HS-1]` failure citation and staging-vs-prod contradiction, and steers `@remediation` to `rotate-auth-credentials` with `$0k/h` modeled customer disruption.
+
+## Lessons Learned
+
+1. **Separate structural truth from experiential truth.** Graphs tell you what is connected; Hindsight tells you what actually broke when you pulled that lever at 2 a.m.
+2. **Enforce reflection in code, not just prose.** Displaying `reflect()` text in a sidebar is window dressing; wiring validated `avoid_actions` and `requires_operator_review` into the optimizer is what changes outcomes.
+3. **Never mask empty cloud recalls with local fallbacks.** If the cloud memory bank legitimately returns zero hits, return zero hits—only fall back on transport errors, and label the source honestly.
+4. **Test against real SDK Pydantic models.** Loose mock dictionaries hide field mismatches (`scores.final`, `ReflectBasedOn.memories`, `RetainResponse.success`) until production.
