@@ -101,6 +101,7 @@ class ReconAgent:
 class MemoryAgent:
     name = "memory"
     def run(self, store, tenant, sid, scene, *, use_hindsight: bool = True, hindsight=None, band=None):
+        (band or get_band_bus()).acknowledge_handoff(tenant, sid, self.name)
         # The next specialist MUST retrieve the Recon handoff from the durable
         # memory graph; no hidden in-process shared state between specialists.
         ledger = store.history(tenant, sid)
@@ -199,6 +200,7 @@ class MemoryAgent:
 class RemediationAgent:
     name = "remediation"
     def run(self, store, tenant, sid, scene, goal, *, band=None):
+        (band or get_band_bus()).acknowledge_handoff(tenant, sid, self.name)
         # Both path evidence and learned procedural constraints arrive through
         # an explicit persisted graph handoff, NOT Python arguments.
         ledger=store.history(tenant,sid)
