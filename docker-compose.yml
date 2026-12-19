@@ -1,6 +1,6 @@
 services:
   graph:
-    image: falkordb/falkordb:latest
+    image: falkordb/falkordb-server:v4.20.4
     ports:
       - '127.0.0.1:6379:6379'
       - '127.0.0.1:3000:3000'
@@ -17,6 +17,14 @@ services:
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       MAELIN_LLM_MODEL: ${MAELIN_LLM_MODEL:-gpt-4o-mini}
       MAELIN_LLM_BASE_URL: ${MAELIN_LLM_BASE_URL:-} # Ollama-compatible /v1 or other OpenAI-compatible endpoint
+      HINDSIGHT_API_KEY: ${HINDSIGHT_API_KEY:-}
+      HINDSIGHT_BASE_URL: ${HINDSIGHT_BASE_URL:-https://api.hindsight.vectorize.io}
+      HINDSIGHT_BANK_PREFIX: ${HINDSIGHT_BANK_PREFIX:-maelin}
+      BAND_API_KEY: ${BAND_API_KEY:-}
+      BAND_ROOM_ID: ${BAND_ROOM_ID:-}
+      BAND_RECON_KEY: ${BAND_RECON_KEY:-}
+      BAND_MEMORY_KEY: ${BAND_MEMORY_KEY:-}
+      BAND_REMEDIATION_KEY: ${BAND_REMEDIATION_KEY:-}
       MAELIN_ENABLE_DEMO_MUTATIONS: '1' # trusted LOCAL demo only
       MAELIN_LOCAL_DEMO: '1' # bypasses operator token only on localhost-bound Compose
     ports:

@@ -1,371 +1,93 @@
-# MAELIN
+<div align="center">
 
-### Hybrid-Memory Incident Response Engine: FalkorDB + Vectorize Hindsight + Band AI
+# 🧠 MAELIN
+
+### Incident-response agents that learn from every outage—built on Vectorize Hindsight.
+
+**Vectorize Hindsight is the memory core (`retain`, `recall`, `reflect`). Band AI coordinates the agents. FalkorDB verifies the graph cut.**
 
 [![CI Verification](https://github.com/vivekyarra/maelin/actions/workflows/falkordb-integration.yml/badge.svg)](https://github.com/vivekyarra/maelin/actions)
-[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-3776AB.svg?logo=python&logoColor=white)](https://www.python.org/)
-[![Database: FalkorDB](https://img.shields.io/badge/Graph%20Intelligence-FalkorDB-FF4F00.svg)](https://www.falkordb.com/)
-[![Memory: Vectorize Hindsight](https://img.shields.io/badge/Experiential%20Memory-Vectorize%20Hindsight-9b8cff.svg)](https://hindsight.vectorize.io/)
-[![Collaboration: Band AI](https://img.shields.io/badge/Agent%20Collaboration-Band%20AI-3ee6b0.svg)](https://www.band.ai/)
+[![Memory: Vectorize Hindsight](https://img.shields.io/badge/Memory-Vectorize%20Hindsight-9b8cff.svg)](https://hindsight.vectorize.io/)
+[![Collaboration: Band AI](https://img.shields.io/badge/Agents-Band%20AI%20Desktop-3ee6b0.svg)](https://www.band.ai/)
+[![Graph: FalkorDB](https://img.shields.io/badge/Graph-FalkorDB-FF4F00.svg)](https://www.falkordb.com/)
 [![Hack with Hyd 4.0](https://img.shields.io/badge/Hack%20with%20Hyd%204.0-AI%20Agents%20That%20Learn-ff6b5b.svg)](#hack-with-hyd-40--hybrid-memory-architecture)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-**Simulate before you remediate — and never repeat the same outage twice.** MAELIN combines **FalkorDB** (structural graph intelligence, `algo.maxFlow` min-cut, and clone counterfactual simulations), **Vectorize Hindsight** (persistent experiential memory via `retain()`, `recall()`, and `reflect()`), and **Band AI Desktop** (real-time `@recon` → `@memory` → `@remediation` agent collaboration).
+🎥 **[Watch the Live Demo Video (YouTube)](https://youtu.be/bjQdIfJQax8)**
 
-[Complete Cypher Catalog](docs/CYPHER.md) • [System Verification Guide](docs/evaluation_guide.md) • [Deployment Docs](docs/deployment.md) • [Hack with Hyd 4.0 Submission](docs/submission/article.md) • [Contributing](CONTRIBUTING.md)
+<p align="center">
+  <a href="https://youtu.be/bjQdIfJQax8"><b>Demo Video</b></a> ·
+  <a href="#how-maelin-uses-hindsight--band-ai"><b>Hindsight + Band AI</b></a> ·
+  <a href="docs/submission/article.md"><b>Technical Article</b></a> ·
+  <a href="docs/CYPHER.md"><b>Cypher Catalog</b></a> ·
+  <a href="docs/deployment.md"><b>Deployment</b></a>
+</p>
+
+</div>
+
+```bash
+pytest -q && python -c "from maelin.eval_hindsight import run_hindsight_evaluation; print(run_hindsight_evaluation()['summary'])"
+```
 
 ---
 
 ## The problem
 
-When a security alert fires, the reflex is to quarantine the compromised service. In a connected system that often causes a self-inflicted outage: take down `auth-service` and checkout, billing and sign-in go with it. Next week someone makes the same call again, because nothing remembers what happened.
+When a production security alert fires, stateless AI agents reach for the fastest blunt instrument: quarantine the compromised service.
+
+- Take down `auth-service` and **checkout, billing, and mobile login go down with it**—turning a security alert into a **\$120k/hour self-inflicted outage**.
+- **Stateless agents forget.** Next week, when a similar lateral-movement alert fires on a new CVE, the agent recommends the exact same outage-causing action again.
+- **Staging and production contradict each other.** An action that was safe in an isolated staging drill can break undocumented production dependencies.
+
+Every incident tool today asks *what is the fastest containment?* MAELIN asks: **what did we learn from past outages, and can we prove this cut is safe before touching production?**
+
+---
 
 ## What MAELIN does
 
-MAELIN is an incident-response agent team whose only shared brain is **FalkorDB**.
+**Vectorize Hindsight** is the core brain of MAELIN: every incident outcome, failed mitigation, and operator feedback loop flows through Hindsight's `retain()`, `recall()`, and `reflect()` pipeline, while **Band AI Desktop** coordinates the specialist agents and **FalkorDB** proves structural cuts on disposable clones.
 
-| | What happens | FalkorDB feature doing the work |
-|---|---|---|
-| 1 | **Recon** enumerates *every* multi-hop route from the entry point through the compromised asset to the crown jewel, plus every customer flow that depends on each asset | Bounded variable-length Cypher (`CAN_PIVOT*1..7`, `DEPENDS_ON*1..7`) with `nodes(p)` / `relationships(p)` provenance |
-| 2 | **Recon** ranks attack chokepoints | Cypher path counting + `algo.betweenness` |
-| 3 | **Recon & Remediation** run the *choke-point cut simulation*: how many ingress → service → privileged-identity exploit paths does isolating one service sever? | Bounded `CAN_PIVOT*1..6` traversal + distinct-path aggregation (`paths_severed`, `pct_blast_radius_eliminated`) |
-| 4 | **Memory** recalls past outcomes for this incident, a structurally similar one, or a semantically matching pattern | Episode graph + **vector index** (`db.idx.vector.queryNodes`) |
-| 5 | **Memory** recalls *proven playbooks* ranked by usage and observed MTTR across sessions | `(:Session)-[:RECORDED]->(:Episode)-[:RESOLVED_BY]->(:Playbook)` aggregation |
-| 6 | **Remediation** scores every complete 1–3 action cut, compares *Future A* (quarantine, 160 $k/h impact) with *Future B* (surgical cut, 0 impact), and **proves the cut is minimal** | `algo.maxFlow` min-cut (Menger bound) |
-| 7 | Every cited service, CVE-equivalent and role is cross-checked against the nodes FalkorDB actually returned | Deterministic evidence IDs `[E1]…` + set-membership `hallucination_check` |
-| 8 | The chosen plan is **replayed on a disposable clone**: real `DELETE`s, real re-traversal, clone deleted | `GRAPH.COPY` via `Graph.copy()` |
-| 9 | The operator reports the outcome. It becomes an episode **and** a postmortem document; the next session picks a different plan | Memory graph writes + Company Brain documents |
-| 10 | Anyone can ask "is it safe to quarantine auth-service?" and get an answer **with sources**: runbooks, postmortems, owners, on-call, decisions | **Full-text index** (`db.idx.fulltext.queryNodes`) + ownership/decision traversal |
-
-Agents never pass state in Python. Each specialist reads the previous one's work from immutable `(:Session)-[:HAS_HANDOFF]->(:Handoff)` nodes, and every graph read goes through **real MCP stdio tool calls** (`maelin/mcp_server.py`, 13 typed, parameterized tools). Remove FalkorDB and nothing works: the API fails closed with HTTP 503.
-
-Reconnaissance is read-only *at the protocol level*: every agent read executes as **`GRAPH.RO_QUERY`**, which FalkorDB rejects if the statement would write. Writes (`seed.py`, outcome memory) use `GRAPH.QUERY`. Each query returns a `telemetry_trace` row with its server-reported `run_time_ms`, the target graph, the agent and its evidence ID — rendered live in the cockpit's execution-trace drawer.
+| | |
+|---|---|
+| 🧠 **Learns from every outcome (`retain`)** | Every operator-reported outcome, failed mitigation, and postmortem note is stored in **Vectorize Hindsight** (`POST /api/outcome` → `Hindsight.retain()`), tagged by tenant, action, and incident fingerprint. |
+| 🔍 **Recalls cross-incident history (`recall`)** | Before proposing a fix, `@memory` queries **Hindsight** (`Hindsight.recall()`) to retrieve relevant past experiences with `[HS-*]` citations and retrieval scores—even on unseen CVE fingerprints. |
+| 💡 **Resolves contradictions (`reflect`)** | **Hindsight** (`Hindsight.reflect()`) synthesizes lessons across conflicting memories (e.g. *safe in staging* vs. *outage in prod*) and feeds validated `avoid_actions` and `preferred_actions` constraints directly into the remediation optimizer. |
+| 🤝 **Collaborates in Band AI Desktop** | `@recon`, `@memory`, `@remediation`, and `@operator` coordinate in a tenant-isolated **Band AI** room via `@mention` handoffs (`maelin/band_collab.py`), with real `RestClient` message delivery and receipt tracking. |
+| 🛡️ **Proves cuts before execution** | **FalkorDB** enumerates bounded attack routes (`nodes(p)`, `relationships(p)`), ranks dependency centrality (`CALL algo.pageRank`), computes Menger min-cuts (`algo.maxFlow`), and replays cuts on a disposable `GRAPH.COPY` clone (`maelin_{tenant}_sim_{uuid4().hex[:8]}`). |
+| 📊 **Compares Hindsight OFF vs ON** | Toggle **Hindsight Memory ON / OFF** live in the cockpit or run `POST /api/eval/hindsight` to measure recommendation accuracy, unsafe action rate, and modeled recovery time side-by-side. |
 
 ---
 
-## Capability Matrix & Architecture
+## See it work
 
-| Architectural Domain | Core Technical Objectives | Interactive Demonstration & Verification |
-|---|---|---|
-| **Autonomous Graph Agents** *(Connected Data)* | Multi-hop reasoning, native graph algorithms as agent tools, MCP tool selection, actions grounded in graph topologies, explainable results | **Investigate** → 2 routes with hop provenance; HUD chips for `algo.maxFlow`, chokepoints and `algo.pageRank`; **Replay** cuts edges on a clone (2 → 0 routes); **Cypher** button inspects generated queries |
-| **Agent Memory & State Coordination** *(Episodic, Semantic & Procedural)* | Multi-layered episodic, semantic and procedural memory; persistent history; zero-in-memory handoffs; tenant-scoped isolation; high concurrency | Report an outage → **New session** → decision dynamically adapts with causal with/without-memory ablation banner. **Memory** tab: sessions, episodes, exact/semantic/vector recall, handoff ledger. Multi-tenant graph isolation |
-| **Company Brain & Knowledge Subgraph** *(Organizational Intelligence)* | Unified enterprise knowledge graph mapping services, revenue flows, teams, and postmortems; cited question answering; live ownership graph | **Brain** tab: ask domain questions with citation grounding. Interactive node inspection for service owners, on-call engineers, ADRs, postmortems, and blast radius |
+In the cockpit ([watch the walkthrough](https://youtu.be/bjQdIfJQax8)), three Band AI specialists collaborate around Hindsight memory and FalkorDB proofs:
 
----
+```text
+#maelin-alpha-sess-42  (Band AI Room)
+@recon → @memory
+  Recon complete on internet->auth-service->customer-db:
+  2 attack route(s), 4 customer flow(s), 2 chokepoint(s). Recall prior outcomes and reflect.
 
-## Architecture: two graphs, three agents, one MCP loop
+@memory → @remediation
+  Hindsight ON: recalled 3 citation(s) ([HS-1] revoke-admin-role -> unexpected_outage $115k/h;
+  [HS-2] quarantine-auth -> safe in staging; [HS-3] quarantine-auth -> unexpected_outage $120k/h).
+  reflect(): Avoid revoke-admin-role, quarantine-auth. Contradiction detected on quarantine-auth.
 
-```mermaid
-flowchart LR
-  subgraph FALKOR["FalkorDB 6.x — the only shared brain"]
-    direction TB
-    subgraph TOPO["TOPOLOGY GRAPH · maelin_&lt;tenant&gt;_topology"]
-      direction LR
-      ING((":Asset<br/>kind: ingress")) -->|CAN_PIVOT| SVC((":Asset<br/>kind: service"))
-      SVC -->|CAN_PIVOT| IAM((":Asset<br/>kind: identity"))
-      IAM -->|CAN_PIVOT| DB[(":Asset<br/>kind: database")]
-      FLOW[":Asset<br/>business_flow"] -.->|DEPENDS_ON| SVC
-      IV[":Intervention<br/>action catalog"]
-      TEAM[":Team"] -->|OWNS| SVC
-      DOC[":Document / :Decision"]
-    end
-    subgraph MEM["SWARM MEMORY · maelin_&lt;tenant&gt;_memory"]
-      direction LR
-      SES[":Session"] -->|HAS_HANDOFF| HO[":Handoff"]
-      SES -->|PROPOSED| PA[":ProposedAction"]
-      SES -->|RESULTED_IN| EP[":Episode<br/>cve_id · service_tier<br/>paths_severed · timestamp"]
-      EP -->|OBSERVED| AX[":ActionExperience"]
-      EP -->|RESOLVED_BY<br/>mttr_seconds · verified_by_agent<br/>paths_severed| PB[":Playbook<br/>action_id · command"]
-      EP -->|REMEMBERS| SP[":SemanticPattern"]
-    end
-  end
-
-  subgraph AGENTS["Three bounded specialists (state only via FalkorDB)"]
-    direction TB
-    RECON["Recon & Graph Mapper<br/>attack paths · chokepoints<br/>choke-point cut simulation"]
-    MEMORY["Episodic Memory Coordinator<br/>exact · semantic · vector recall<br/>proven playbooks"]
-    REM["Explainable Remediation<br/>maxFlow min-cut · Pareto plans<br/>evidence verification"]
-    RECON -->|HAS_HANDOFF: mapped| MEMORY
-    MEMORY -->|HAS_HANDOFF: recalled| REM
-  end
-
-  subgraph MCP["MCP stdio loop"]
-    CLIENT["maelin/mcp_client.py"]
-    SERVER["maelin/mcp_server.py<br/>13 typed tools · no arbitrary Cypher"]
-    CLIENT <-->|"tools/call ↔ structured JSON + telemetry"| SERVER
-  end
-
-  RECON -.-> CLIENT
-  MEMORY -.-> CLIENT
-  REM -.-> CLIENT
-  SERVER -->|"GRAPH.RO_QUERY (reads)"| TOPO
-  SERVER -->|"GRAPH.RO_QUERY (recall)"| MEM
-  SERVER -->|"GRAPH.QUERY (episodes)"| MEM
-  REM -->|"Graph.copy() → DELETE → re-traverse"| CLONE[("disposable clone<br/>maelin_&lt;tenant&gt;_sim_xxxxxxxx")]
+@remediation → @operator
+  Recommended plan: rotate-auth-credentials (score 12, disruption $0k/h).
+  Verified on disposable FalkorDB clone (2 -> 0 routes). Ready for execution.
 ```
-
-Every arrow between agents is a **persisted graph handoff**, not a Python argument.
-Every arrow into FalkorDB is a **parameterized Cypher query** whose server-side
-`run_time_ms` is surfaced in the cockpit telemetry drawer. The complete query
-catalog, per-agent grouping and FalkorDB 6.x syntax rules are in
-**[docs/CYPHER.md](docs/CYPHER.md)**.
-
----
-
-## Graph data model
-
-Two graphs per tenant: `maelin_{tenant}_topology` (infrastructure + company brain) and `maelin_{tenant}_memory` (agent memory).
-
-```
-TOPOLOGY GRAPH
-(:Asset {id, kind, role, value, critical})
-(:Asset)-[:CAN_PIVOT {edge_id, evidence, cap}]->(:Asset)        attack surface
-(:Asset {kind:'business_flow'})-[:DEPENDS_ON]->(:Asset)           customer impact
-(:Intervention {id, label, blocked_nodes, blocked_edges, cost})   action catalog
-(:Team)-[:OWNS]->(:Asset)
-(:Person {on_call})-[:MEMBER_OF]->(:Team)
-(:Document {kind: runbook|postmortem|adr|ticket|chat})-[:ABOUT]->(:Asset)
-(:Document)-[:AUTHORED_BY]->(:Person)
-(:Decision)-[:DECIDED_BY]->(:Person)
-(:Decision)-[:SOURCED_FROM]->(:Document)
-(:Decision)-[:AFFECTS]->(:Asset)
-(:GraphMetadata {source, vulnerable, target, fingerprint})
-
-MEMORY GRAPH
-(:Session)-[:HAS_HANDOFF]->(:Handoff {agent, status, payload})    agent coordination
-(:Session)-[:HAS_TURN]->(:ConversationTurn)                       conversation history
-(:Session)-[:PROPOSED]->(:ProposedAction)
-(:Session)-[:RECORDED]->(:Episode)  (alias of RESULTED_IN, used by playbook recall)
-(:Episode {episode_id, cve_id, service_tier, paths_severed,
-           blast_radius_score, timestamp, embedding})-[:OBSERVED]->(:ActionExperience)   episodic
-(:Episode)-[:RESOLVED_BY {mttr_seconds, verified_by_agent,
-                          paths_severed}]->(:Playbook {action_id, command, description})   procedural
-(:IncidentPattern)-[:HAS_EPISODE]->(:Episode)
-(:IncidentPattern)-[:HAS_PROCEDURE]->(:Procedure)-[:SUPPORTED_BY]->(:ActionExperience)
-(:SemanticPattern)-[:REMEMBERS]->(:Episode)                        semantic
-```
-
-**Indexes** (created at seed): range indexes on `Asset.id`, `Team.id`, `Person.id`, `Document.id`, `Intervention.id`, `Session.id`, `Episode.id`, `IncidentPattern.fingerprint`; a full-text index on `Document(title, body)`; a cosine vector index on `Episode.embedding`.
-
----
-
-## Core Cypher queries and graph algorithms
-
-### 1. Every attack route through the compromised asset, with hop-by-hop provenance (`store.py`)
-```cypher
-MATCH p=(s:Asset {id:$source})-[:CAN_PIVOT*1..7]->(t:Asset {id:$target})
-WITH p WHERE ANY(n IN nodes(p) WHERE n.id = $vulnerable)
-RETURN [n IN nodes(p) | n.id] AS assets,
-       [r IN relationships(p) | r.edge_id] AS pivots,
-       [r IN relationships(p) | r.evidence] AS edge_evidence,
-       nodes(p) AS path_nodes,
-       relationships(p) AS path_relationships LIMIT 257
-```
-`shortestPath()` would miss a dangerous longer route when a benign shortcut exists. Over 256 routes, MAELIN refuses to conclude rather than truncate.
-
-### 2. Proven minimum cut: `algo.maxFlow` (`store.py`)
-```cypher
-MATCH (s:Asset {id:$vulnerable}), (t:Asset {id:$target})
-CALL algo.maxFlow({sourceNodes:[s], targetNodes:[t], capacityProperty:'cap',
-                   nodeLabels:['Asset'], relationshipTypes:['CAN_PIVOT']})
-YIELD edges, edgeFlows, maxFlow
-```
-With unit capacities, max-flow equals the minimum number of pivots that must be cut (Menger's theorem). The residual graph yields a concrete cut (`p3 + p5`), and the UI marks the recommended plan **Proven minimal** when it matches.
-
-### 3. Attack chokepoints (`store.py`)
-```cypher
-MATCH p=(:Asset {id:$source})-[:CAN_PIVOT*1..7]->(:Asset {id:$target})
-WITH p LIMIT 257
-WITH collect(p) AS paths
-WITH paths, size(paths) AS total
-UNWIND paths AS p UNWIND nodes(p)[1..-1] AS n
-RETURN n.id, count(*) AS routes, total ORDER BY routes DESC
-```
-plus `CALL algo.betweenness({nodeLabels:['Asset'], relationshipTypes:['CAN_PIVOT'], samplingSize:4096, samplingSeed:42})`.
-
-### 4. Customer dependency and blast radius (`store.py`)
-```cypher
-MATCH p=(f:Asset)-[:DEPENDS_ON*1..7]->(s:Asset) WHERE f.kind='business_flow'
-RETURN f.id, f.value, [n IN nodes(p) | n.id], nodes(p), relationships(p) LIMIT 1025
-```
-
-### 5. Disposable clone replay (`simulator.py`)
-```cypher
-// on maelin_{tenant}_sim_{uuid4().hex[:8]}, created with Graph.copy(), deleted in finally
-MATCH ()-[r:CAN_PIVOT {edge_id:$edge_id}]->() DELETE r;
-MATCH (n:Asset {id:$node_id}) DETACH DELETE n;
-```
-then query 1 is re-run on the clone.
-
-### 6. Memory recall: exact, semantic and vector (`store.py`)
-```cypher
-MATCH (p:IncidentPattern {fingerprint:$fingerprint})-[:HAS_EPISODE]->(e:Episode)-[:OBSERVED]->(a:ActionExperience)
-RETURN a.action_id, a.outcome, a.cost_observed, e.id;
-
-CALL db.idx.vector.queryNodes('Episode', 'embedding', $k, vecf32($vec)) YIELD node, score
-MATCH (node)-[:OBSERVED]->(a:ActionExperience)
-RETURN a.action_id, a.outcome, score
-```
-The embedding encodes the kinds of the entry point, the compromised pivot and the target. A structurally similar incident (e.g. entry via a service instead of the internet) is recalled with a similarity-discounted weight.
-
-### 7. Company Brain answer with sources (`brain.py`)
-```cypher
-CALL db.idx.fulltext.queryNodes('Document', $q) YIELD node, score RETURN node.id, node.title, score;
-
-MATCH (t:Team)-[:OWNS]->(a:Asset) WHERE a.id IN $ids
-OPTIONAL MATCH (p:Person {on_call:true})-[:MEMBER_OF]->(t)
-RETURN a.id, t.name, t.lead, collect(p.name);
-
-MATCH (d:Decision)-[:SOURCED_FROM]->(src:Document), (d)-[:DECIDED_BY]->(p:Person)
-RETURN d.title, p.name, src.title
-```
-Ownership is the `(:Team)-[:OWNS]->(:Asset)` subgraph; `CALL algo.pageRank('Asset', 'DEPENDS_ON')` ranks the most depended-on assets.
-
----
-
-## Quickstart & Startup Options
-
-### Fastest path (3 commands, from a clean clone)
-
-```bash
-docker compose up -d --build
-docker compose exec app python -m maelin.seed --tenant alpha
-docker compose exec app python -m maelin.seed --tenant beta
-```
-
-Open **http://localhost:8000** for the cockpit and **http://localhost:3000** for the
-FalkorDB Browser. The cockpit is static HTML/JS served by the FastAPI process — there
-is no separate frontend build step (`static/` is mounted at `/assets`).
-
-Running on the host instead of Compose:
-
-```bash
-docker compose up -d graph
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-python -m maelin.seed --tenant alpha --reset
-uvicorn maelin.api:api --host 0.0.0.0 --port 8000
-```
-
-### Option 1: Standalone Demo Container (All-in-One FalkorDB + App)
-Spins up FalkorDB and the FastAPI application in a single container with synthetic tenants (`alpha`, `beta`) auto-seeded on boot:
-```bash
-docker build -f Dockerfile.demo -t maelin-demo .
-docker run -p 8000:8000 -e MAELIN_PUBLIC_DEMO=1 maelin-demo
-```
-Access the interactive cockpit at **http://localhost:8000**.
-
-### Option 2: Docker Compose (Dedicated FalkorDB + App Services)
-Launches the official FalkorDB service and builds the application container with MCP stdio tools enabled:
-```bash
-docker compose up -d --build
-docker compose exec app python -m maelin.seed --tenant alpha
-docker compose exec app python -m maelin.seed --tenant beta
-```
-Access the cockpit at **http://localhost:8000** and the FalkorDB Browser at **http://localhost:3000**.
-
-### Option 3: Local Python Virtual Environment
-Run directly on the host against a local or containerized FalkorDB instance:
-```bash
-# 1. Start FalkorDB container (if not already running)
-docker run -d -p 6379:6379 -p 3000:3000 --name falkordb falkordb/falkordb:latest
-
-# 2. Create and activate a Python 3.11+ virtual environment
-python -m venv .venv
-# On Linux/macOS:
-source .venv/bin/activate
-# On Windows PowerShell:
-.\.venv\Scripts\activate
-
-# 3. Install dependencies and seed demo graphs
-pip install -r requirements.txt
-python -m maelin.seed --tenant alpha
-python -m maelin.seed --tenant beta
-
-# 4. Start the FastAPI server
-uvicorn maelin.api:api --host 0.0.0.0 --port 8000
-```
-Access the cockpit at **http://localhost:8000**.
-
-### Interactive Verification Walkthrough (60-Second Flow)
-1. **Investigate** (or press ↵): watch the agents and MCP calls, then hover **Future A** and **Future B** to preview them on the graph.
-2. **Replay B on a graph clone**: the cut edges are marked and the routes go from 2 to 0.
-3. Click **Caused outage** on *Revoke admin role*, then **New session**: memory changes the decision, and the ablation banner shows why.
-4. **Brain** tab: ask *"What happened when we revoked the admin role?"*. The new postmortem is cited. Click any node for owners and on-call.
-5. Press **⌘K → Inject shadow route**, then **Re-test old plan**: it now fails on a fresh clone, and re-investigating finds the 3rd route.
-
-Keyboard: `⌘K` commands · `↵` investigate · `1`/`2`/`3` tabs · `/` ask the brain · `Esc` clear.
-
----
-
-## Deployment & Security Invariants
-
-* **Constant-Time Operator Authentication**: Remote deployments configure `MAELIN_OPERATOR_TOKEN`. Every graph operation requires the `x-maelin-operator-token` header, verified via `hmac.compare_digest` to eliminate timing side-channel attacks. Well-known tokens (`demo`, `admin`, `judge`) are strictly rejected when a token is configured.
-* **Public Demo Boundary**: Setting `MAELIN_PUBLIC_DEMO=1` permits tokenless access **exclusively** to the synthetic demo tenants (`alpha` and `beta`). Custom tenant ingestion or scenario uploads (`/__upload__`) always require valid operator credentials.
-* **Strict Tenant Catalog Segregation**: Tenant identifiers are strictly validated against `^[a-z][a-z0-9_-]{0,31}$`. Each tenant is isolated into discrete FalkorDB graphs (`maelin_{tenant}_topology` and `maelin_{tenant}_memory`), mathematically preventing cross-tenant information leakage.
-* **Fail-Closed Runtime Architecture**: When FalkorDB is unreachable, all graph-dependent endpoints immediately return `HTTP 503 Service Unavailable`. MAELIN contains zero in-memory or relational graph fallbacks in production runtime code.
-* **Bounded MCP Tool Boundary**: The FastMCP server (`maelin/mcp_server.py`) defines 11 typed, parameterized tools with scalar arguments. It exposes no arbitrary Cypher execution tools (`no execute_cypher`, `no query_write`), preventing model hallucinations from executing unsanctioned database operations.
-* **Counterfactual Clone Lifecycle**: Simulations occur exclusively on temporary database clones (`maelin_{tenant}_sim_{uuid}`) created via `Graph.copy()` and deallocated in an unconditional `try...finally` block, ensuring operational graphs remain completely immutable.
-* **Production Deployment**: Pre-configured for Render deployment via `render.yaml` and `Dockerfile.demo`. External FalkorDB Cloud, Vectorize Hindsight Cloud (`HINDSIGHT_API_KEY`), and Band AI (`BAND_API_KEY`) configurations are supported via environment variables.
-* **Advisory LLM Decoupling**: Optional language models (`OPENAI_API_KEY` / `GEMINI_API_KEY` / Ollama via `MAELIN_LLM_BASE_URL`) operate strictly in an advisory capacity over graph-verified candidates. When unconfigured, MAELIN operates deterministically via native graph algorithms.
-
----
-
-## Tests and Empirical Verification
-
-```bash
-# Install development dependencies
-pip install -r requirements-dev.txt
-
-# 1. Execute offline test suite (109 passed, 13 skipped live integration, 0 failures)
-python -m pytest -q
-
-# 2. Execute full suite with live FalkorDB integration (all 122 tests)
-FALKOR_INTEGRATION=1 python -m pytest -q
-
-# 3. Run empirical cold-start -> replay -> memory adaptation proof
-python -m maelin.verify --output verification-proof.json
-
-# 4. Run headless Chromium E2E browser journey (CLS = 0, accessibility verification)
-python tests/e2e_real_browser.py
-```
-
-### Automated Test Suite Inventory (122 Tests across 16 Modules)
-| Test Module | Tests | Focus Area |
-|---|---|---|
-| `test_invariants.py` | 6 | Verifies zero in-memory fallback graphs in runtime and absence of arbitrary Cypher tools in MCP server. |
-| `test_hardening.py` | 9 | Verifies constant-time token authentication, public demo scoping, tenant parameterization, and query bounds. |
-| `test_simulation.py` | 7 | Verifies `Graph.copy()` lifecycle, clone namespacing, `try...finally` deletion, and live graph immutability. |
-| `test_logic.py` | 10 | Verifies deterministic Pareto optimization kernel and candidate cut evaluation. |
-| `test_stress.py` | 1 | Property-based oracle over 5,000 synthetic random DAGs verifying Cypher correctness against mathematical traversal oracle. |
-| `test_upgrades.py` | 13 | Verifies `algo.maxFlow`, `algo.pageRank`, `algo.betweenness`, and vector index schemas. |
-| `test_agent_proofs.py` | 10 | Verifies choke-point cut math, `RO_QUERY`-only recon, evidence-ID assignment, the hallucination guard, GraphBLAS telemetry and cross-session playbook ranking. |
-| `test_judge_proofs.py` | 8 | Validates cold-start threat reconnaissance, memory adaptation, and counterfactual simulation proofs. |
-| `test_challenger_empirical.py` | 9 | Empirical validation of Menger's theorem bounds, topology drift, and causal policy shifts. |
-| `test_challenger_security.py` | 5 | Verifies fail-closed HTTP 503, operator token enforcement, tenant regex bounds, and MCP schema validation. |
-| `test_agents.py` | 4 | Verifies multi-agent pipeline separation and durable graph handoff persistence. |
-| `test_brain_offline.py` | 8 | Verifies Company Brain full-text search, asset ownership queries, and document provenance. |
-| `test_incident_selection.py` | 6 | Validates scenario selection and graph metadata context. |
-| `test_scenario_upload.py` | 9 | Verifies custom scenario upload validation and schema enforcement. |
-| `test_reasoner.py` | 3 | Verifies graceful degradation when LLM is unavailable and fallback advisory synthesis. |
-| `test_live_falkordb.py` | 6 | Live FalkorDB Cypher traversal, algorithm execution, and clone lifecycle (gated on `FALKOR_INTEGRATION=1`). |
-| `test_live_graph_intel.py` | 7 | Live vector index search, semantic recall, and Company Brain full-text search (gated on `FALKOR_INTEGRATION=1`). |
-
-CI (`.github/workflows/falkordb-integration.yml`) executes the entire suite against an official FalkorDB container and publishes verification proofs, screenshots, and browser traces as workflow artifacts.
-
-For formal mathematical proofs and evaluation methodology, see the [System Verification & Evaluation Guide](docs/evaluation_guide.md). For development setup and contribution standards, see [CONTRIBUTING.md](CONTRIBUTING.md). For security policies, see [SECURITY.md](SECURITY.md).
-
-All data is synthetic. MAELIN never touches real infrastructure; recommendations are bounded to the modeled graph and are not a real-world safety certificate.
 
 ---
 
 ## Hack with Hyd 4.0 — Hybrid Memory Architecture
 
-Built for **Hack with Hyd 4.0: AI Agents That Learn Using Hindsight**, MAELIN demonstrates how persistent experiential memory transforms incident-response agents from stateless graph analyzers into self-improving responders:
+Built for **Hack with Hyd 4.0: AI Agents That Learn Using Hindsight**, MAELIN pairs **Vectorize Hindsight** (experiential memory) and **Band AI Desktop** (multi-agent collaboration) with **FalkorDB** (structural graph intelligence):
 
 ```mermaid
 flowchart LR
-    U[Operator / Cockpit] -->|Investigate| R["@recon (Band AI)"]
+    U["@operator (Cockpit / Band Desktop)"] -->|Investigate| R["@recon (Band AI)"]
     R -->|RO_QUERY + algo.betweenness| F[(FalkorDB Topology)]
     R -->|"@memory handoff"| M["@memory (Band AI)"]
     M -->|"recall() + reflect()"| H[(Vectorize Hindsight)]
@@ -376,27 +98,88 @@ flowchart LR
     O -->|Episode + Postmortem| F
 ```
 
-| Layer | Technology | Responsibility |
+### How MAELIN Uses Hindsight & Band AI
+
+| Integration | Primitive / Component | Role in MAELIN |
 |---|---|---|
-| **Structural Graph Intelligence** | **FalkorDB** | Infrastructure topology, dependency paths, `algo.maxFlow` min-cut proofs, `algo.pageRank` centrality, and `GRAPH.COPY` counterfactual clone replay (`maelin/store.py`, `maelin/simulator.py`) |
-| **Experiential Memory** | **Vectorize Hindsight** | Persistent learning across incidents via `retain()` (incident outcomes, failed mitigations, operator feedback), `recall()` (multi-strategy retrieval with citations), and `reflect()` (synthesizing strategies & resolving contradictory memories) (`maelin/hindsight_memory.py`) |
-| **Agent Collaboration** | **Band AI Desktop** | Shared room (`maelin-{tenant}-{session_id}`) connecting `@recon`, `@memory`, `@remediation`, and `@operator` via structured `@mention` handoffs (`maelin/band_collab.py`) |
-| **Memory Evaluation** | **Hindsight OFF vs ON** | Controlled benchmark (`POST /api/eval/hindsight`, `maelin/eval_hindsight.py`) measuring recommendation accuracy, unsafe action rate, and recovery time across unseen incidents, contradictory memories, and previously failed remediations |
+| **Vectorize Hindsight** | `retain()` ([hindsight_memory.py](maelin/hindsight_memory.py)) | Stores incident outcomes, failed mitigations, and redacted operator feedback with `RetainResponse.success` verification and outbox tracking |
+| **Vectorize Hindsight** | `recall()` ([hindsight_memory.py](maelin/hindsight_memory.py)) | Multi-strategy retrieval (`world`, `experience`, `observation`) returning `[HS-*]` citations and `RecallScores.final` |
+| **Vectorize Hindsight** | `reflect()` ([hindsight_memory.py](maelin/hindsight_memory.py)) | Synthesizes strategies, parses `ReflectBasedOn` (`memories`, `mental_models`, `directives`), handles `abstained`, and enforces `avoid_actions` in `logic.analyze()` |
+| **Band AI Desktop** | `RestClient` + Room Bus ([band_collab.py](maelin/band_collab.py)) | Creates tenant-isolated rooms, posts `@recon` → `@memory` → `@remediation` → `@operator` handoffs, and tracks `delivered` / `remote_message_id` receipts |
+| **FalkorDB** | Structural Graph + `GRAPH.COPY` ([store.py](maelin/store.py)) | Infrastructure topology, `(:Team)-[:OWNS]->(:Asset)` ownership, `CALL algo.pageRank`, `algo.maxFlow` min-cuts, and disposable clone replay |
 
-### Submission Deliverables (Hack with Hyd 4.0)
-- **Technical Article**: [docs/submission/article.md](docs/submission/article.md)
-- **Social Media Posts (LinkedIn & X)**: [docs/submission/social_posts.md](docs/submission/social_posts.md)
-- **Demo Video & Live Walkthrough Script**: [docs/submission/demo_script.md](docs/submission/demo_script.md)
-- **Hindsight Evaluation Suite**: `POST /api/eval/hindsight` and `tests/test_hindsight_eval.py`
+---
 
-### Cross-cutting proof surface
+## Quick start
 
-| Capability | Evidence |
+**1. Run offline tests & Hindsight ON/OFF benchmark** (no external keys required):
+
+```bash
+python -m venv .venv
+.venv\Scripts\activate          # or: source .venv/bin/activate
+pip install -r requirements-dev.txt
+pytest -q
+```
+
+**2. Run with Vectorize Hindsight Cloud, Band AI Desktop, and FalkorDB**:
+
+1. Copy `.env.example` to `.env` and configure:
+   - `HINDSIGHT_API_KEY` (from [Hindsight Cloud](https://ui.hindsight.vectorize.io))
+   - `BAND_API_KEY` (or per-agent `BAND_RECON_KEY`, `BAND_MEMORY_KEY`, `BAND_REMEDIATION_KEY` from [Band AI](https://www.band.ai))
+   - `FALKOR_HOST` / `FALKOR_PORT` (or start local FalkorDB via Docker Compose)
+2. Start the stack:
+   ```bash
+   docker compose up --build
+   ```
+3. Open `http://localhost:8000` in your browser:
+   - Toggle **Hindsight Memory ON / OFF** in the **Respond** tab and click **Investigate**.
+   - Inspect **Hindsight Citations (`[HS-*]`)**, **`reflect()` strategy**, and the **Band Collaboration Timeline**.
+   - Open the **Memory** tab to view **Live Hindsight Operations** (`RETAIN` / `RECALL` / `REFLECT`) and run the **Synthetic Hindsight ON/OFF Benchmark**.
+
+---
+
+## Engineering & Verification
+
+- **Typed Hindsight SDK contracts**: Verified against `hindsight-client` Pydantic models (`RetainResponse`, `RecallResponse`, `RecallResult`, `RecallScores`, `ReflectResponse`, `ReflectBasedOn`), including `success=False`, missing scores, empty cloud recall, and `abstained` handling.
+- **Tenant-isolated Band & API boundaries**: Band rooms are keyed by `(tenant, session_id)`; `MAELIN_LOCAL_DEMO=1` is restricted to loopback requests without `x-forwarded-for`, and `render.yaml` disables mutations by default on public deployments.
+- **Validated reflection control**: `logic.analyze()` enforces `avoid_actions` and `contradictions` from `reflect()` and flags `requires_operator_review` + `policy_warning` when the only valid containment action has prior outage history.
+- **Protocol-level read-only graph recon**: Every agent graph read uses `GRAPH.RO_QUERY` (`Store._ro`), bounded paths (`CAN_PIVOT*1..7`), and disposable `GRAPH.COPY` clones (`maelin_{tenant}_sim_{uuid4().hex[:8]}`).
+- **Test suite**: `117 passed` offline unit, contract, auth, and evaluation tests (`pytest -q`), plus `13` live FalkorDB integration tests (`FALKOR_INTEGRATION=1 pytest -q`) and Playwright E2E browser verification in CI.
+
+---
+
+## Tech stack & Project structure
+
+| Layer | Technology |
 |---|---|
-| Protocol-level read-only reconnaissance | `Store._ro` → `GRAPH.RO_QUERY` on every agent read; writes isolated in `Store._rw` |
-| Hindsight `retain` / `recall` / `reflect` | `maelin/hindsight_memory.py` (`HindsightMemoryLayer`) + live operations feed in Cockpit |
-| Band AI `@mention` collaboration | `maelin/band_collab.py` (`BandCollaborationBus`) + Agent Collaboration Timeline in Cockpit |
-| Anti-hallucination guard | deterministic `[E1]…` IDs + `hallucination_check` (`verified`, `verified_nodes`, `unverified_nodes`) in `/api/investigate` |
-| Sub-millisecond graph telemetry | `telemetry_trace` rows with `graph_name`, `agent_name`, `query_type`, `cypher`, `run_time_ms` |
-| Complete query catalog | [docs/CYPHER.md](docs/CYPHER.md) — per-agent, per-graph, with rationale and measured latency |
+| Experiential Memory | **Vectorize Hindsight** (`hindsight-client` — `retain`, `recall`, `reflect`) |
+| Agent Collaboration | **Band AI Desktop** (`band-sdk` `RestClient`, tenant-scoped `@mention` rooms) |
+| Graph Intelligence | **FalkorDB** (`falkordb`, `GRAPH.RO_QUERY`, `GRAPH.COPY`, `algo.maxFlow`, `algo.pageRank`) |
+| API & UI | **FastAPI**, **Pydantic v2**, **FastMCP**, Vanilla JS/SVG Cockpit (`static/`) |
 
+```text
+maelin/
+  hindsight_memory.py  Vectorize Hindsight retain/recall/reflect client & operation telemetry
+  band_collab.py       Band AI Desktop room/handoff bus & delivery verification
+  eval_hindsight.py    Synthetic Hindsight OFF vs ON ablation benchmark
+  agents.py            @recon, @memory, @remediation orchestration
+  logic.py             Deterministic Pareto optimizer + reflection constraint enforcement
+  store.py             FalkorDB topology, memory graph, indexes, and GraphBLAS analytics
+  simulator.py         Disposable GRAPH.COPY counterfactual replay
+  api.py               FastAPI endpoints, fail-closed auth, and capabilities
+static/                Single-screen interactive cockpit (Respond, Memory, Brain)
+docs/submission/       Hack with Hyd 4.0 article, social posts, and demo script
+tests/                 117 offline/contract/auth tests + 13 live FalkorDB tests
+```
+
+---
+
+## Submission Deliverables (Hack with Hyd 4.0)
+
+- **Demo Video**: [https://youtu.be/bjQdIfJQax8](https://youtu.be/bjQdIfJQax8)
+- **Technical Article**: [docs/submission/article.md](docs/submission/article.md)
+- **Social Media Posts**: [docs/submission/social_posts.md](docs/submission/social_posts.md)
+- **Demo Walkthrough Script**: [docs/submission/demo_script.md](docs/submission/demo_script.md)
+- **Cypher & Evaluation Docs**: [docs/CYPHER.md](docs/CYPHER.md) · [docs/evaluation_guide.md](docs/evaluation_guide.md) · [docs/deployment.md](docs/deployment.md)
+
+All data is synthetic. MAELIN never modifies live infrastructure; recommendations are bounded to the modeled graph snapshot and are not a real-world safety certificate.

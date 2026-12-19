@@ -1,33 +1,23 @@
-# Hack with Hyd 4.0 — Social Media Deliverables
+# Social Post (Andrej Karpathy Style — Under 800 Characters, No Hackathon Mention)
 
-## LinkedIn Post
+Most incident-response agents have amnesia.
 
-Most AI incident-response agents have a fatal flaw: they forget.
+They traverse your infra graph, pick the "cheapest" containment cut, and take down checkout in a $120k/h self-inflicted outage. Next week, on a new CVE, they recommend the exact same mistake.
 
-When an alert fires, a stateless agent might recommend quarantining `auth-service`—severing the attack path, yes, but also taking down checkout and billing in a $120k/h self-inflicted outage. Next week, it recommends the exact same mistake.
+I wired Vectorize Hindsight into our incident-response loop so the agent actually learns across outages:
 
-For **Hack with Hyd 4.0 (AI Agents That Learn Using Hindsight)**, we upgraded **MAELIN** with a **Hybrid Memory** architecture:
-- **Vectorize Hindsight** (`retain`, `recall`, `reflect`) as the experiential memory layer—remembering failed mitigations, resolving contradictory staging vs. prod memories, and transferring lessons to unseen incidents.
-- **FalkorDB** as the structural graph intelligence layer—proving minimal cuts with `algo.maxFlow` and replaying interventions on disposable `GRAPH.COPY` clones.
-- **Band AI Desktop** as the agent collaboration plane—connecting `@recon`, `@memory`, and `@remediation` via live `@mention` handoffs.
+- `retain()` persists failed mitigations + operator feedback
+- `recall()` pulls prior `[HS-*]` citations even on unseen CVEs
+- `reflect()` resolves staging-safe vs prod-outage contradictions
+- Optimizer enforces `avoid_actions` & flags `requires_operator_review`
 
-In our Hindsight OFF vs ON benchmark, turning Hindsight ON eliminates repeated unsafe actions and cuts modeled recovery time across unseen and contradictory scenarios.
+Before Hindsight: repeats the cheapest trap. After Hindsight: routes around it with $0k/h customer disruption.
 
-Check out the code & architecture: https://github.com/vivekyarra/maelin
+Code: https://github.com/vivekyarra/maelin
 
-#HackWithHyd #Hindsight #Vectorize #BandAI #FalkorDB #AIAgents #IncidentResponse
+#AIAgents #AI #Hindsight #AgentMemory #LLM
 
 ---
 
-## X / Twitter Post
-
-Stateless incident-response agents repeat the same production outages.
-
-For #HackWithHyd 4.0, we built **MAELIN** with Hybrid Memory:
-- **Vectorize Hindsight**: `retain()` outcomes, `recall()` citations, `reflect()` on contradictory memories
-- **FalkorDB**: `algo.maxFlow` min-cut proofs + `GRAPH.COPY` clone replay
-- **Band AI Desktop**: `@recon` → `@memory` → `@remediation` collaboration
-
-Toggle Hindsight OFF vs ON live in the cockpit and watch the learning curve in real time.
-
-Repo: https://github.com/vivekyarra/maelin
+## First Comment (Post immediately after publishing)
+Try Hindsight here: https://github.com/vectorize-io/hindsight

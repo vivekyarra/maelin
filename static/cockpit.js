@@ -813,20 +813,21 @@
           <div class="li"><span class="kind postmortem">${esc(c.citation_id || 'HS')}</span>
           <div><div class="t">${esc(c.action_id || c.type)} · ${esc(c.outcome || 'memory')}</div>
           <div class="s">${esc((c.text || '').slice(0, 110))}</div></div>
-          <span class="mono faint">${Math.round((c.score || 0) * 100)}%</span></div>`).join('')}</div>` : ''}
+          <span class="mono faint">${c.score != null ? Math.round(c.score * 100) + '%' : 'unscored'}</span></div>`).join('')}</div>` : ''}
       </div>`;
   }
 
   function bandTimelineHtml(run) {
     const bt = run && run.band_timeline;
     if (!bt || !bt.events || !bt.events.length) return '';
+    const modeLabel = (bt.status && bt.status.mode) || 'band_local_bus';
     return `
-      <div class="eyebrow rise" style="--i:6">Band AI Collaboration<span class="line"></span><span class="mono">${esc((bt.room && bt.room.room_id) || 'room')}</span></div>
+      <div class="eyebrow rise" style="--i:6">Band Collaboration (${esc(modeLabel)})<span class="line"></span><span class="mono">${esc((bt.room && bt.room.room_id) || 'room')}</span></div>
       <div class="card rise" style="--i:6;padding:4px 12px;font-size:11.5px">
         <div class="list">${bt.events.map((e) => `
-          <div class="li"><span class="kind chat">${esc(e.sender.replace('@', '').slice(0, 3))}</span>
-          <div><div class="t">${esc(e.sender)} → <span style="color:var(--accent)">${esc(e.mention)}</span></div>
-          <div class="s">${esc(e.message)}</div></div>
+          <div class="li"><span class="kind ${e.delivered ? 'chat' : 'postmortem'}">${esc(e.sender.replace('@', '').slice(0, 3))}</span>
+          <div><div class="t">${esc(e.sender)} → <span style="color:var(--accent)">${esc(e.mention)}</span> <span class="mono faint">(${esc(e.transport)}${e.delivered ? '' : ' · FAILED'})</span></div>
+          <div class="s">${esc(e.delivery_error || e.message)}</div></div>
           <span class="mono faint">#${e.seq}</span></div>`).join('')}</div>
       </div>`;
   }
@@ -869,19 +870,20 @@
       <div class="eyebrow rise" style="--i:2">Before / After Learning (Hindsight OFF vs ON)<span class="line"></span></div>
       <div class="card rise" style="--i:3;font-size:12px">
         ${ev ? `
-          <div class="abl"><span class="faint">Hindsight OFF</span><span class="mono">Acc ${(ev.summary.hindsight_off.recommendation_accuracy * 100).toFixed(0)}% · Unsafe ${(ev.summary.hindsight_off.unsafe_action_rate * 100).toFixed(0)}%</span><b>${ev.summary.hindsight_off.avg_recovery_time_s}s</b></div>
-          <div class="abl"><span class="faint">Hindsight ON</span><span class="mono" style="color:var(--safe)">Acc ${(ev.summary.hindsight_on.recommendation_accuracy * 100).toFixed(0)}% · Unsafe ${(ev.summary.hindsight_on.unsafe_action_rate * 100).toFixed(0)}%</span><b style="color:var(--safe)">${ev.summary.hindsight_on.avg_recovery_time_s}s</b></div>
+          <div class="faint" style="font-size:10.5px;margin-bottom:6px">Synthetic heuristic ablation (${esc(ev.hindsight_mode || 'local_mirror')}; modeled MTTR, not live prod telemetry).</div>
+          <div class="abl"><span class="faint">Hindsight OFF</span><span class="mono">Acc ${(ev.summary.hindsight_off.recommendation_accuracy * 100).toFixed(0)}% · Unsafe ${(ev.summary.hindsight_off.unsafe_action_rate * 100).toFixed(0)}%</span><b>~${ev.summary.hindsight_off.avg_modeled_recovery_time_s}s</b></div>
+          <div class="abl"><span class="faint">Hindsight ON</span><span class="mono" style="color:var(--safe)">Acc ${(ev.summary.hindsight_on.recommendation_accuracy * 100).toFixed(0)}% · Unsafe ${(ev.summary.hindsight_on.unsafe_action_rate * 100).toFixed(0)}%</span><b style="color:var(--safe)">~${ev.summary.hindsight_on.avg_modeled_recovery_time_s}s</b></div>
           <div class="list" style="margin-top:8px">${ev.scenarios.map((sc) => `
             <div class="li"><span class="kind ${sc.hindsight_on.accurate ? 'runbook' : 'postmortem'}">${sc.hindsight_on.accurate ? 'PASS' : 'FAIL'}</span>
             <div><div class="t">${esc(sc.name)}</div>
             <div class="s">OFF: ${esc((sc.hindsight_off.recommended_actions || []).join('+') || 'none')} → ON: ${esc((sc.hindsight_on.recommended_actions || []).join('+') || 'none')}</div></div></div>`).join('')}</div>
-        ` : `<div class="faint" style="margin-bottom:8px">Compare Hindsight OFF vs ON across unseen incidents, contradictory memories, and failed mitigations.</div>`}
-        <button class="btn btn-ghost btn-sm btn-block" data-act="eval-hindsight" style="margin-top:6px">Run Hindsight ON/OFF Evaluation</button>
+        ` : `<div class="faint" style="margin-bottom:8px">Compare Hindsight OFF vs ON across unseen incidents, contradictory memories, failed mitigations, and negative controls.</div>`}
+        <button class="btn btn-ghost btn-sm btn-block" data-act="eval-hindsight" style="margin-top:6px">Run Synthetic Hindsight ON/OFF Benchmark</button>
       </div>
       <div class="eyebrow rise" style="--i:3">Live Hindsight Operations<span class="line"></span><span class="mono">${esc(hsStatus.bank_id || '')}</span></div>
       ${hsOps.length ? `<div class="card rise" style="--i:4;padding:4px 12px"><div class="list">${hsOps.slice(0, 6).map((op) => `
         <div class="li"><span class="kind ${op.op === 'retain' ? 'postmortem' : op.op === 'reflect' ? 'chat' : 'runbook'}">${esc(op.op.toUpperCase())}</span>
-        <div><div class="t">${esc(op.summary)}</div><div class="s mono">${op.latency_ms}ms · ${esc(op.mode)}</div></div></div>`).join('')}</div></div>`
+        <div><div class="t">${esc(op.summary)}</div><div class="s mono">${op.latency_ms}ms · ${esc(op.status || op.mode)}</div></div></div>`).join('')}</div></div>`
         : `<div class="empty rise" style="--i:4">Run an investigation or record an outcome to see live <span class="mono">retain()</span>, <span class="mono">recall()</span>, and <span class="mono">reflect()</span> calls.</div>`}
       <div class="eyebrow rise" style="--i:2">Proven playbooks<span class="line"></span><span class="mono">cross-session recall</span></div>
       ${(state.playbooks || []).length ? `<div class="card rise" style="--i:3;padding:4px 12px"><div class="list">${state.playbooks.map((p) => `
