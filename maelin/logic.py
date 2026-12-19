@@ -14,7 +14,7 @@ def _nonnegative_number(value):
     return type(value) in (int, float) and isfinite(value) and value >= 0
 
 
-def analyze(paths, business_paths, actions, precedents=(), max_actions=3, reflection_constraints=None):
+def analyze(paths, business_paths, actions, precedents=(), max_actions=3, reflection_constraints=None, abstain_on_unsafe=False):
     """Return sorted defensible plans; never call an incomplete plan 'safe'.
 
     paths: [{nodes:[str], edges:[str]}] verified from graph query.
@@ -103,8 +103,23 @@ def analyze(paths, business_paths, actions, precedents=(), max_actions=3, reflec
         pareto.append(p)
     rec = pareto[0] if pareto else None
     policy_warning = None
+    approval_required = False
+    abstained = False
     if rec and rec.get("requires_operator_review"):
-        policy_warning = "Recommended containment overlaps with prior outage or contradictory memory; operator review required."
+        approval_required = True
+        policy_warning = "Recommended containment overlaps with prior outage or contradictory memory; operator approval required."
+        if abstain_on_unsafe:
+            abstained = True
+            return {
+                "plans": pareto[:15],
+                "recommended": None,
+                "approval_required": True,
+                "abstained": True,
+                "policy_warning": policy_warning,
+                "reason": "abstained_no_safe_mitigation_without_approval",
+            }
     return {"plans": pareto[:15], "recommended": rec,
+            "approval_required": approval_required,
+            "abstained": abstained,
             "policy_warning": policy_warning,
             "reason": "evaluated" if pareto else "no_complete_containment_within_action_limit"}

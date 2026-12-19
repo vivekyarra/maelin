@@ -1,8 +1,10 @@
-"""Contract, isolation, auth, and evaluation tests for Hindsight & Band AI."""
+"""Contract, isolation, durability, auth, and evaluation tests for Hindsight & Band AI."""
 from __future__ import annotations
 
-from types import SimpleNamespace
+import json
+import httpx
 from fastapi.testclient import TestClient
+from band.client.rest import RestClient
 from hindsight_client import RecallResponse, RecallResult, ReflectResponse, RetainResponse
 from hindsight_client_api.models import RecallScores, ReflectBasedOn, ReflectFact
 
@@ -36,7 +38,8 @@ def test_hindsight_retain_recall_reflect_mirror():
     assert len(hs.recent_operations("alpha")) == 3
 
 
-def test_hindsight_sdk_real_contract_retain_recall_reflect():
+def test_hindsight_sdk_real_contract_retain_recall_reflect(tmp_path, monkeypatch):
+    monkeypatch.setenv("MAELIN_HINDSIGHT_DB", str(tmp_path / "contract_outbox.db"))
     calls = []
 
     class ContractClient:
@@ -77,6 +80,12 @@ def test_hindsight_sdk_real_contract_retain_recall_reflect():
             return ReflectResponse(
                 text="" if self.abstain else "Avoid quarantine-auth.",
                 abstained=self.abstain,
+                structured_output=None if self.abstain else {
+                    "strategy": "Avoid quarantine-auth.",
+                    "avoid_actions": ["quarantine-auth", "revoke-admin-role"],
+                    "preferred_actions": ["rotate-auth-credentials"],
+                    "contradictions": ["quarantine-auth"],
+                },
                 based_on=ReflectBasedOn(
                     memories=[ReflectFact(id="f1", text="quarantine-auth caused outage")],
                     mental_models=[],
@@ -84,30 +93,28 @@ def test_hindsight_sdk_real_contract_retain_recall_reflect():
                 ),
             )
 
-    # 1. Failed retain() must surface ok=False and queue outbox
     hs_fail = HindsightMemoryLayer(client=ContractClient(retain_ok=False))
     r_fail = hs_fail.retain("alpha", "test failure")
     assert r_fail["ok"] is False
     assert r_fail["status"] == "failed"
     assert len(hs_fail.pending_outbox("alpha")) == 1
 
-    # 2. Recall uses real RecallScores.final (0.21, not 0.85) and None when missing
     hs_ok = HindsightMemoryLayer(client=ContractClient())
     rec = hs_ok.recall("alpha", "quarantine-auth")
     assert rec["source"] == "hindsight_cloud"
     assert rec["citations"][0]["score"] == 0.21
     assert rec["citations"][1]["score"] is None
 
-    # 3. Empty cloud recall must NOT fall back to local mirror hits
     hs_empty = HindsightMemoryLayer(client=ContractClient(empty_recall=True))
     hs_empty._mirror["maelin-alpha"] = [{"id": "local-1", "content": "quarantine-auth", "metadata": {}, "tags": []}]
     rec_empty = hs_empty.recall("alpha", "quarantine-auth")
     assert rec_empty["source"] == "hindsight_cloud"
     assert rec_empty["citations"] == []
 
-    # 4. Reflect parses ReflectBasedOn and abstained flag
     refl = hs_ok.reflect("alpha", "what failed?", recalled_citations=rec["citations"])
     assert refl["source"] == "hindsight_cloud"
+    assert "revoke-admin-role" in refl["avoid_actions"]
+    assert "rotate-auth-credentials" in refl["preferred_actions"]
     assert refl["based_on"] == {"memories": 1, "mental_models": 0, "directives": 0}
     assert refl["facts_used"] == ["quarantine-auth caused outage"]
 
@@ -116,39 +123,86 @@ def test_hindsight_sdk_real_contract_retain_recall_reflect():
     assert refl_abs["abstained"] is True
 
 
-def test_band_delivery_failure_and_tenant_isolation():
-    class OkChat:
-        def create_room(self, title):
-            return SimpleNamespace(id="room-remote-1")
+def test_band_real_sdk_931_rest_client_and_isolation(tmp_path, monkeypatch):
+    seen_requests = []
 
-    class OkMsg:
-        def send_message(self, room_id, content):
-            return SimpleNamespace(id="msg-1", recipients=["@memory"])
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_requests.append((request.method, request.url.path, request.headers.get("authorization")))
+        if request.method == "POST" and request.url.path == "/api/v1/agent/chats":
+            return httpx.Response(200, json={
+                "data": {
+                    "id": "chat-real-1",
+                    "title": "MAELIN alpha",
+                    "inserted_at": "2026-12-19T00:00:00Z",
+                    "updated_at": "2026-12-19T00:00:00Z",
+                }
+            })
+        if request.method == "POST" and request.url.path == "/api/v1/agent/chats/chat-real-1/messages":
+            return httpx.Response(200, json={
+                "data": {
+                    "id": "msg-real-1",
+                    "success": True,
+                    "recipients": [{"id": "agent-memory", "handle": "memory"}],
+                }
+            })
+        return httpx.Response(503, json={"error": "disconnected"})
 
-    class BrokenMsg:
-        def send_message(self, room_id, content):
-            raise ConnectionError("Band agent disconnected")
+    http_ok = httpx.Client(transport=httpx.MockTransport(handler))
+    http_fail = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(503, json={"error": "down"})))
 
     clients = {
-        "recon": SimpleNamespace(agent_api_chats=OkChat(), agent_api_messages=OkMsg()),
-        "memory": SimpleNamespace(agent_api_chats=OkChat(), agent_api_messages=OkMsg()),
-        "remediation": SimpleNamespace(agent_api_chats=OkChat(), agent_api_messages=BrokenMsg()),
+        "recon": RestClient(base_url="https://api.band.test", api_key="band_a_recon", httpx_client=http_ok),
+        "memory": RestClient(base_url="https://api.band.test", api_key="band_a_memory", httpx_client=http_ok),
+        "remediation": RestClient(base_url="https://api.band.test", api_key="band_a_rem", httpx_client=http_fail),
     }
-    bus = BandCollaborationBus(clients=clients)
+    db_file = tmp_path / "band.db"
+    bus = BandCollaborationBus(clients=clients, db_path=db_file)
     room = bus.open_room("alpha", "sess-1", {"source": "a", "vulnerable": "b", "target": "c"})
-    assert room["room_id"] == "room-remote-1"
+    assert room["room_id"] == "chat-real-1"
+    assert room["mode"] == "band_desktop_live"
 
     e1 = bus.post_handoff("alpha", "sess-1", "recon", "@memory", "handoff 1")
     e2 = bus.post_handoff("alpha", "sess-1", "remediation", "@operator", "handoff 2")
-    assert e1["delivered"] is True and e1["transport"] == "band_sdk"
+    assert e1["delivered"] is True and e1["transport"] == "band_sdk" and e1["remote_message_id"] == "msg-real-1"
     assert e2["delivered"] is False and e2["transport"] == "band_sdk_error"
 
-    tl_alpha = bus.timeline("alpha", "sess-1")
-    tl_beta = bus.timeline("beta", "sess-1")
+    # Durable restart recovery: reload BandCollaborationBus from SQLite
+    bus_restarted = BandCollaborationBus(local_only=False, clients={}, db_path=db_file)
+    tl_alpha = bus_restarted.timeline("alpha", "sess-1")
+    tl_beta = bus_restarted.timeline("beta", "sess-1")
     assert len(tl_alpha["events"]) == 2
     assert tl_alpha["all_delivered"] is False
     assert tl_beta["events"] == []
     assert tl_beta["room"] is None
+
+    # Configured BAND_ROOM_ID must never be shared across tenants
+    monkeypatch.setenv("BAND_ROOM_ID", "shared-room")
+    r_a = bus.open_room("alpha", "s-a", {"source": "a", "vulnerable": "b", "target": "c"})
+    r_b = bus.open_room("beta", "s-b", {"source": "a", "vulnerable": "b", "target": "c"})
+    assert r_a["room_id"] != r_b["room_id"]
+
+
+def test_hindsight_durable_outbox_restart_and_retry(tmp_path, monkeypatch):
+    db_file = tmp_path / "outbox.db"
+    monkeypatch.setenv("MAELIN_HINDSIGHT_DB", str(db_file))
+
+    class FlakyClient:
+        def __init__(self, succeed: bool):
+            self.succeed = succeed
+
+        def retain(self, **kwargs):
+            return RetainResponse(success=self.succeed, bank_id=kwargs["bank_id"], items_count=1, **{"async": False})
+
+    hs1 = HindsightMemoryLayer(client=FlakyClient(succeed=False))
+    hs1.retain("alpha", "outage note")
+    assert len(hs1.pending_outbox("alpha")) == 1
+
+    # Simulate restart with recovered client
+    hs2 = HindsightMemoryLayer(client=FlakyClient(succeed=True))
+    assert len(hs2.pending_outbox("alpha")) == 1
+    retried = hs2.retry_outbox("alpha")
+    assert retried["succeeded"] == 1
+    assert retried["remaining"] == 0
 
 
 def test_band_collaboration_timeline_in_investigate():
@@ -176,7 +230,7 @@ def test_band_collaboration_timeline_in_investigate():
     assert res["use_hindsight"] is True
 
 
-def test_reflection_constraints_and_policy_warning():
+def test_reflection_constraints_and_abstention_policy():
     paths = [{"nodes": ["internet", "auth", "db"], "edges": ["e1", "e2"]}]
     business = [{"flow": "checkout", "value": 100, "nodes": ["checkout", "auth"]}]
     actions = [
@@ -190,14 +244,25 @@ def test_reflection_constraints_and_policy_warning():
         reflection_constraints={"avoid_actions": ["only-cut"], "contradictions": ["only-cut"]},
     )
     assert res["recommended"]["action_ids"] == ["only-cut"]
-    assert res["recommended"]["requires_operator_review"] is True
+    assert res["approval_required"] is True
     assert res["policy_warning"] is not None
+
+    res_abstain = analyze(
+        paths,
+        business,
+        actions,
+        precedents=[{"action_id": "only-cut", "outcome": "unexpected_outage", "cost_observed": 120}],
+        reflection_constraints={"avoid_actions": ["only-cut"]},
+        abstain_on_unsafe=True,
+    )
+    assert res_abstain["abstained"] is True
+    assert res_abstain["recommended"] is None
 
 
 def test_hindsight_on_vs_off_evaluation():
     report = run_hindsight_evaluation("eval-test")
     assert report["is_synthetic"] is True
-    assert report["scenarios_evaluated"] == 4
+    assert report["scenarios_evaluated"] == 36
     off = report["summary"]["hindsight_off"]
     on = report["summary"]["hindsight_on"]
     assert on["recommendation_accuracy"] >= off["recommendation_accuracy"]
@@ -226,21 +291,32 @@ def test_hindsight_and_band_api_endpoints(monkeypatch):
 
     r_eval = client.post("/api/eval/hindsight?tenant=alpha")
     assert r_eval.status_code == 200
-    assert r_eval.json()["scenarios_evaluated"] == 4
+    assert r_eval.json()["scenarios_evaluated"] == 36
 
     r_band = client.get("/api/band/timeline/nonexistent?tenant=alpha")
     assert r_band.status_code == 200
     assert r_band.json()["events"] == []
 
 
-def test_hosted_auth_blocks_non_loopback_private_tenant(monkeypatch):
+def test_hosted_auth_blocks_non_loopback_private_tenant_and_outcome_writes(monkeypatch):
     monkeypatch.setenv("MAELIN_LOCAL_DEMO", "1")
     monkeypatch.setenv("MAELIN_PUBLIC_DEMO", "1")
-    monkeypatch.delenv("MAELIN_OPERATOR_TOKEN", raising=False)
-    # Simulate non-loopback internet client trying to access a private tenant
+    monkeypatch.setenv("MAELIN_ENABLE_DEMO_MUTATIONS", "0")
+    monkeypatch.setenv("MAELIN_OPERATOR_TOKEN", "secret-op-token")
     client = TestClient(api, client=("203.0.113.10", 50000))
+
     r_priv = client.get("/api/hindsight/status?tenant=private_corp")
     assert r_priv.status_code == 403
-    # Public demo tenant alpha remains accessible
+
     r_pub = client.get("/api/hindsight/status?tenant=alpha")
     assert r_pub.status_code == 200
+
+    # Unauthenticated /api/outcome write on public demo tenant must be blocked when mutations disabled
+    r_out = client.post("/api/outcome", json={
+        "tenant": "alpha",
+        "session_id": "s1",
+        "action_id": "revoke-admin-role",
+        "outcome": "unexpected_outage",
+        "cost_observed": 120,
+    })
+    assert r_out.status_code == 403

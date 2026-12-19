@@ -9,9 +9,12 @@ episodic/experiential learning via Hindsight's three core operations:
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import sqlite3
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 try:
@@ -118,6 +121,93 @@ class HindsightMemoryLayer:
         self._outbox: list[dict[str, Any]] = []
         self._operations: list[dict[str, Any]] = []
         self._op_seq = 0
+        self._db_path = Path(
+            os.getenv("MAELIN_HINDSIGHT_DB") or (Path(".maelin_state") / "hindsight_outbox.db")
+        ) if not local_only else None
+        if self._db_path is not None:
+            self._init_outbox_db()
+
+    def _init_outbox_db(self) -> None:
+        assert self._db_path is not None
+        self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(self._db_path) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS outbox "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, bank_id TEXT, document_id TEXT, "
+                "content TEXT, metadata TEXT, tags TEXT, error TEXT, created TEXT)"
+            )
+            for row in conn.execute(
+                "SELECT bank_id, document_id, content, metadata, tags, error FROM outbox"
+            ):
+                self._outbox.append({
+                    "bank_id": row[0],
+                    "document_id": row[1],
+                    "content": row[2],
+                    "metadata": json.loads(row[3] or "{}"),
+                    "tags": json.loads(row[4] or "[]"),
+                    "error": row[5],
+                })
+
+    def _persist_outbox_item(self, item: dict[str, Any]) -> None:
+        self._outbox.append(item)
+        if self._db_path is None:
+            return
+        with sqlite3.connect(self._db_path) as conn:
+            conn.execute(
+                "INSERT INTO outbox (bank_id, document_id, content, metadata, tags, error, created) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    item["bank_id"],
+                    item["document_id"],
+                    item["content"],
+                    json.dumps(item.get("metadata", {})),
+                    json.dumps(item.get("tags", [])),
+                    item.get("error", ""),
+                    _iso_now(),
+                ),
+            )
+
+    def retry_outbox(self, tenant: str | None = None) -> dict[str, Any]:
+        """Retry failed retain() items from durable outbox when cloud recovers."""
+        if self._client is None:
+            return {"retried": 0, "succeeded": 0, "remaining": len(self.pending_outbox(tenant))}
+        bid_filter = self.bank_id(tenant) if tenant else None
+        remaining: list[dict[str, Any]] = []
+        retried = 0
+        succeeded = 0
+        for item in self._outbox:
+            if bid_filter and item["bank_id"] != bid_filter:
+                remaining.append(item)
+                continue
+            retried += 1
+            try:
+                resp = self._client.retain(
+                    bank_id=item["bank_id"],
+                    content=item["content"],
+                    document_id=item["document_id"],
+                    metadata=item.get("metadata") or None,
+                    tags=item.get("tags") or None,
+                )
+                if getattr(resp, "success", None) is True:
+                    succeeded += 1
+                else:
+                    remaining.append(item)
+            except Exception as exc:
+                item["error"] = str(exc)
+                remaining.append(item)
+        self._outbox = remaining
+        if self._db_path is not None and self._db_path.exists():
+            with sqlite3.connect(self._db_path) as conn:
+                conn.execute("DELETE FROM outbox")
+                for it in remaining:
+                    conn.execute(
+                        "INSERT INTO outbox (bank_id, document_id, content, metadata, tags, error, created) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (it["bank_id"], it["document_id"], it["content"],
+                         json.dumps(it.get("metadata", {})), json.dumps(it.get("tags", [])),
+                         it.get("error", ""), _iso_now()),
+                    )
+        return {"retried": retried, "succeeded": succeeded, "remaining": len(self.pending_outbox(tenant))}
 
     @property
     def cloud_enabled(self) -> bool:
@@ -233,12 +323,12 @@ class HindsightMemoryLayer:
                     ok = False
                     remote_status = "failed"
                     error_msg = "Hindsight retain() returned success=False"
-                    self._outbox.append({"bank_id": bid, "document_id": doc_id, "content": content, "error": error_msg})
+                    self._persist_outbox_item({"bank_id": bid, "document_id": doc_id, "content": content, "metadata": meta, "tags": tag_list, "error": error_msg})
             except Exception as exc:
                 ok = False
                 remote_status = f"error:{type(exc).__name__}"
                 error_msg = str(exc)
-                self._outbox.append({"bank_id": bid, "document_id": doc_id, "content": content, "error": error_msg})
+                self._persist_outbox_item({"bank_id": bid, "document_id": doc_id, "content": content, "metadata": meta, "tags": tag_list, "error": error_msg})
 
         latency_ms = (time.perf_counter() - t0) * 1000.0
         op_entry = self._log_op(
@@ -387,6 +477,18 @@ class HindsightMemoryLayer:
         source_mode = "local_mirror"
         error_msg: str | None = None
 
+        if response_schema is None:
+            response_schema = {
+                "type": "object",
+                "properties": {
+                    "strategy": {"type": "string"},
+                    "avoid_actions": {"type": "array", "items": {"type": "string"}},
+                    "preferred_actions": {"type": "array", "items": {"type": "string"}},
+                    "contradictions": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["strategy", "avoid_actions"],
+            }
+
         if self._client is not None:
             try:
                 kwargs: dict[str, Any] = {
@@ -395,9 +497,8 @@ class HindsightMemoryLayer:
                     "budget": budget,
                     "context": context,
                     "include_facts": True,
+                    "response_schema": response_schema,
                 }
-                if response_schema is not None:
-                    kwargs["response_schema"] = response_schema
                 if abstain:
                     kwargs["abstain"] = True
                 resp = self._client.reflect(**kwargs)
@@ -429,6 +530,17 @@ class HindsightMemoryLayer:
         contradictions = sorted(set(failed_actions) & set(safe_actions))
         avoid_actions = sorted(failed_actions.keys())
         preferred_actions = [a for a in safe_actions if a not in failed_actions]
+
+        # If structured_output from Hindsight reflect() is present and valid, merge it directly
+        if isinstance(structured_output, dict) and not structured_output_error:
+            if isinstance(structured_output.get("avoid_actions"), list):
+                avoid_actions = sorted(set(avoid_actions) | {str(x) for x in structured_output["avoid_actions"]})
+            if isinstance(structured_output.get("preferred_actions"), list):
+                preferred_actions = sorted(set(preferred_actions) | {str(x) for x in structured_output["preferred_actions"]})
+            if isinstance(structured_output.get("contradictions"), list):
+                contradictions = sorted(set(contradictions) | {str(x) for x in structured_output["contradictions"]})
+            if structured_output.get("strategy") and not analysis_text:
+                analysis_text = str(structured_output["strategy"])
 
         if source_mode in {"local_mirror", "local_mirror_fallback"} and not analysis_text:
             parts: list[str] = []

@@ -214,6 +214,11 @@ def simulate(req: Simulation, request: Request):
 @api.post("/api/outcome")
 def outcome(req: Outcome, request: Request):
     require_operator(request, req.tenant)
+    configured = os.getenv("MAELIN_OPERATOR_TOKEN", "")
+    supplied = request.headers.get("x-maelin-operator-token", "")
+    token_ok = bool(configured and supplied and hmac.compare_digest(configured.encode(), supplied.encode()))
+    if os.getenv("MAELIN_ENABLE_DEMO_MUTATIONS", "1") != "1" and not token_ok:
+        raise HTTPException(403, "Outcome writes require operator token when demo mutations are disabled")
     if req.outcome not in {"unexpected_outage","safe"}:
         raise HTTPException(422,"outcome must be 'unexpected_outage' or 'safe'")
     try:

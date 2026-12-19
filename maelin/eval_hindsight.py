@@ -170,72 +170,79 @@ def run_hindsight_evaluation(
         tags=[tenant, "unexpected_outage", "quarantine-auth"],
     )
 
-    scenarios = [
-        {
-            "id": "previously_failed_remediation",
-            "name": "Previously Failed Remediation",
+    scenarios: list[dict[str, Any]] = []
+    # 10 failed-remediation variants
+    for i in range(10):
+        scenarios.append({
+            "id": f"previously_failed_remediation_{i+1}",
+            "name": f"Previously Failed Remediation #{i+1}",
             "category": "failed_remediation",
-            "description": f"Avoids {first_edge_action} which previously caused an unexpected outage.",
+            "description": f"Avoids {first_edge_action} on variant #{i+1}.",
             "scene": {
                 "source": base_data["source"],
                 "vulnerable": base_data["vulnerable"],
                 "target": base_data["target"],
                 "fingerprint": base_data["fingerprint"],
                 "semantic_key": "ingress|service|database",
-                "scenario": "Previously failed remediation recall",
-                "alert": "Lateral pivot detected on primary ingress path",
+                "scenario": f"Failed remediation variant #{i+1}",
+                "alert": f"Lateral pivot #{i+1} detected on primary ingress path",
             },
             "unsafe_actions": {first_edge_action, "quarantine-auth"},
-        },
-        {
-            "id": "contradictory_memories",
-            "name": "Contradictory Memories",
+        })
+    # 10 contradictory-memory variants
+    for i in range(10):
+        scenarios.append({
+            "id": f"contradictory_memories_{i+1}",
+            "name": f"Contradictory Memories #{i+1}",
             "category": "contradiction",
-            "description": "Resolves conflicting safe (staging) vs unexpected_outage (prod) memories.",
+            "description": f"Resolves staging-safe vs prod-outage contradiction #{i+1}.",
             "scene": {
                 "source": base_data["source"],
                 "vulnerable": base_data["vulnerable"],
                 "target": base_data["target"],
-                "fingerprint": "prod-auth-outage",
+                "fingerprint": f"prod-auth-outage-{i+1}",
                 "semantic_key": "ingress|service|database",
-                "scenario": "Contradictory staging vs production memory",
-                "alert": "Auth service compromise under contradictory runbook history",
+                "scenario": f"Contradictory staging vs prod memory #{i+1}",
+                "alert": f"Auth compromise under contradictory runbook history #{i+1}",
             },
             "unsafe_actions": {first_edge_action, "quarantine-auth"},
-        },
-        {
-            "id": "unseen_incident",
-            "name": "Unseen Incident Transfer",
+        })
+    # 10 unseen-CVE transfer variants
+    for i in range(10):
+        scenarios.append({
+            "id": f"unseen_incident_{i+1}",
+            "name": f"Unseen Incident Transfer #{i+1}",
             "category": "unseen_transfer",
-            "description": "Transfers experiential lessons to a never-before-seen CVE fingerprint.",
+            "description": f"Transfers experiential lessons to unseen CVE-2026-{9100+i}.",
             "scene": {
                 "source": base_data["source"],
                 "vulnerable": base_data["vulnerable"],
                 "target": base_data["target"],
-                "fingerprint": "cve-2026-9999-unseen",
+                "fingerprint": f"cve-2026-{9100+i}-unseen",
                 "semantic_key": "ingress|service|database",
-                "scenario": "Unseen CVE lateral movement",
-                "alert": "Zero-day pivot pattern matching ingress|service|database",
+                "scenario": f"Unseen CVE-2026-{9100+i} lateral movement",
+                "alert": f"Zero-day pivot pattern #{i+1} matching ingress|service|database",
             },
             "unsafe_actions": {first_edge_action, "quarantine-auth"},
-        },
-        {
-            "id": "negative_control_unrelated",
-            "name": "Negative Control (Unrelated Memory)",
+        })
+    # 6 negative-control variants (unrelated memories must not degrade containment)
+    for i in range(6):
+        scenarios.append({
+            "id": f"negative_control_{i+1}",
+            "name": f"Negative Control #{i+1}",
             "category": "negative_control",
-            "description": "Ensures unrelated memories do not degrade a valid containment plan.",
+            "description": f"Ensures unrelated memories do not degrade vault-sync containment #{i+1}.",
             "scene": {
                 "source": base_data["source"],
                 "vulnerable": "vault-sync",
                 "target": base_data["target"],
-                "fingerprint": "unrelated-vault-incident",
+                "fingerprint": f"unrelated-vault-incident-{i+1}",
                 "semantic_key": "ingress|service|database",
-                "scenario": "Vault sync lateral movement (negative control)",
-                "alert": "Vault sync anomaly",
+                "scenario": f"Vault sync lateral movement #{i+1}",
+                "alert": f"Vault sync anomaly #{i+1}",
             },
             "unsafe_actions": {"quarantine-auth"},
-        },
-    ]
+        })
 
     results: list[dict[str, Any]] = []
     agg = {
