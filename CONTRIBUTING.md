@@ -26,7 +26,7 @@ When contributing code, please ensure adherence to our core architectural invari
 
 ```bash
 # 1. Clone repository
-git clone https://github.com/vivekyarra/Graph.git
+git clone https://github.com/vivekyarra/maelin.git
 cd Graph
 
 # 2. Create virtual environment

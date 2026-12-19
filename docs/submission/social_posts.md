@@ -13,7 +13,7 @@ For **Hack with Hyd 4.0 (AI Agents That Learn Using Hindsight)**, we upgraded **
 
 In our Hindsight OFF vs ON benchmark, turning Hindsight ON eliminates repeated unsafe actions and cuts modeled recovery time across unseen and contradictory scenarios.
 
-Check out the code & architecture: https://github.com/vivekyarra/Graph
+Check out the code & architecture: https://github.com/vivekyarra/maelin
 
 #HackWithHyd #Hindsight #Vectorize #BandAI #FalkorDB #AIAgents #IncidentResponse
 
@@ -30,4 +30,4 @@ For #HackWithHyd 4.0, we built **MAELIN** with Hybrid Memory:
 
 Toggle Hindsight OFF vs ON live in the cockpit and watch the learning curve in real time.
 
-Repo: https://github.com/vivekyarra/Graph
+Repo: https://github.com/vivekyarra/maelin

@@ -2,7 +2,7 @@
 
 ### Hybrid-Memory Incident Response Engine: FalkorDB + Vectorize Hindsight + Band AI
 
-[![CI Verification](https://github.com/vivekyarra/Graph/actions/workflows/falkordb-integration.yml/badge.svg)](https://github.com/vivekyarra/Graph/actions)
+[![CI Verification](https://github.com/vivekyarra/maelin/actions/workflows/falkordb-integration.yml/badge.svg)](https://github.com/vivekyarra/maelin/actions)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-3776AB.svg?logo=python&logoColor=white)](https://www.python.org/)
 [![Database: FalkorDB](https://img.shields.io/badge/Graph%20Intelligence-FalkorDB-FF4F00.svg)](https://www.falkordb.com/)

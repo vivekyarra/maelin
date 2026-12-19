@@ -1,7 +1,7 @@
 # MAELIN Deployment & Architecture Guide
 
 Service Name: `maelin-hindsight-demo`  
-Repository: [https://github.com/vivekyarra/Graph](https://github.com/vivekyarra/Graph)  
+Repository: [https://github.com/vivekyarra/maelin](https://github.com/vivekyarra/maelin)  
 Production Branch: `main`  
 Configuration: `render.yaml` & `Dockerfile.demo`
 
