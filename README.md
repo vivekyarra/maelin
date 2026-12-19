@@ -2,9 +2,9 @@
 
 # 🧠 MAELIN
 
-### Incident response agents that remember every outage—powered by Vectorize Hindsight & Band AI.
+### Incident-response agents that learn from every outage—built on Vectorize Hindsight.
 
-**FalkorDB proves what breaks. Vectorize Hindsight remembers what happened. Band AI coordinates the team.**
+**Vectorize Hindsight is the memory core (`retain`, `recall`, `reflect`). Band AI coordinates the agents. FalkorDB verifies the graph cut.**
 
 [![CI Verification](https://github.com/vivekyarra/maelin/actions/workflows/falkordb-integration.yml/badge.svg)](https://github.com/vivekyarra/maelin/actions)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-3776AB.svg?logo=python&logoColor=white)](https://www.python.org/)
@@ -46,7 +46,7 @@ Every incident tool today asks *what is the fastest containment?* MAELIN asks: *
 
 ## What MAELIN does
 
-MAELIN puts **Vectorize Hindsight** and **Band AI Desktop** at the center of incident response, backed by **FalkorDB** for structural graph proofs and disposable clone replay.
+**Vectorize Hindsight** is the core brain of MAELIN: every incident outcome, failed mitigation, and operator feedback loop flows through Hindsight's `retain()`, `recall()`, and `reflect()` pipeline, while **Band AI Desktop** coordinates the specialist agents and **FalkorDB** proves structural cuts on disposable clones.
 
 | | |
 |---|---|
